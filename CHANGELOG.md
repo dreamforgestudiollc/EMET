@@ -7,11 +7,11 @@ change before 1.0.
 
 ## Unreleased
 
-Nothing is waiting above 0.3.10.
+Nothing is waiting above 0.4.0.
 
-## 0.3.10 - 2026-12-02
+## 0.4.0 - 2026-12-02
 
-Security fixes for HTTP sign-in, a database readiness route, graceful shutdown, and session-close fixes. Stored memory rows are not rewritten. The declared version is 0.3.10. This revision is not published from this change. ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
+Security fixes for HTTP sign-in, a database readiness route, graceful shutdown, and session-close fixes. The version is 0.4.0 because three of those changes alter HTTP sign-in. Stored memory rows are not rewritten. The declared version is 0.4.0. This revision is not published from this change. ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
 
 ### Security
 

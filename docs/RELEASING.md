@@ -30,7 +30,7 @@ Check each surface against the behavior in this tree, not against a marketing su
 
 ## Current behavior the first-timer path must describe
 
-These ship in 0.3.10 and earlier. A first-time reader of Start, Access, the README first-run sections, Setup, Deploy, and Guided setup has to be able to complete a first run without reading the changelog.
+These ship in 0.4.0 and earlier. A first-time reader of Start, Access, the README first-run sections, Setup, Deploy, and Guided setup has to be able to complete a first run without reading the changelog.
 
 1. **ISO document control.** Lead with ISO 9001 7.5.3 / ISO 13485 4.2.5. EMET holds no certification and claims no conformity.
 2. **Two HTTP secrets.** Set the admin password at `/owner/admin-password` after the server is up. Creating it requires the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. An unset `EMET_OAUTH_PASSPHRASE` is not proof and does not mint recovery codes. The connect passphrase stays on the connect page. The admin password opens the chooser, grants, break-glass, and settings.

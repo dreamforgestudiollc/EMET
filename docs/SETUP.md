@@ -267,9 +267,9 @@ it should come back `ready` with your existing identity, not `setup_required`. I
 `setup_required`, one of the four variables above is wrong; **do not run the setup interview,
 which would write a new identity over your existing one.**
 
-## Upgrading to 0.3.10
+## Upgrading to 0.4.0
 
-0.3.10 is a security and operations release. No stored-data migration. No new required setting. The first admin password at `/owner/admin-password` now needs the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. A bot can sign in with `Authorization: Bearer` and its full `emk_` key plus `X-EMET-Source`. The tags `owner` and `emet-console` are reserved for sub-keys. `GET /ready` checks MongoDB. Point a host healthcheck at `/ready` only after this version is live. `EMET_READY_REQUIRES_DB`, `EMET_READY_TIMEOUT_MS`, and `EMET_SHUTDOWN_GRACE_MS` are optional.
+0.4.0 is a security and operations release. No stored-data migration. No new required setting. The first admin password at `/owner/admin-password` now needs the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. A bot can sign in with `Authorization: Bearer` and its full `emk_` key plus `X-EMET-Source`. The tags `owner` and `emet-console` are reserved for sub-keys. `GET /ready` checks MongoDB. Point a host healthcheck at `/ready` only after this version is live. `EMET_READY_REQUIRES_DB`, `EMET_READY_TIMEOUT_MS`, and `EMET_SHUTDOWN_GRACE_MS` are optional.
 
 ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
 

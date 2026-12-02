@@ -1,10 +1,10 @@
-# EMET 0.3.10
+# EMET 0.4.0
 
-EMET is an MCP server for document control (ISO 9001 7.5.3 / ISO 13485 4.2.5): persistent shared memory for AI agents, bot teams, and chats. Version 0.3.10. EMET holds no certification and claims no conformity. The stored document shapes are not frozen. Pin a version if you depend on them. Stored rows are not rewritten. No new setting is required. This revision is not published from this file. See [CHANGELOG.md](CHANGELOG.md).
+EMET is an MCP server for document control (ISO 9001 7.5.3 / ISO 13485 4.2.5): persistent shared memory for AI agents, bot teams, and chats. Version 0.4.0. EMET holds no certification and claims no conformity. The stored document shapes are not frozen. Pin a version if you depend on them. Stored rows are not rewritten. No new setting is required. This revision is not published from this file. See [CHANGELOG.md](CHANGELOG.md).
 
-## What 0.3.10 changes
+## What 0.4.0 changes
 
-0.3.10 closes three gaps in HTTP sign-in and adds a readiness route and graceful shutdown.
+0.4.0 closes three gaps in HTTP sign-in and adds a readiness route and graceful shutdown.
 
 - **The first admin password fails closed.** `POST /owner/admin-password` needs the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. Without one of those, the server returns 401 and writes nothing. An unset `EMET_OAUTH_PASSPHRASE` is not permission. If the password is already set, the server returns 409.
 - **Bots sign in with headers.** A bot sends its full `emk_` sub-key in `Authorization: Bearer` and its tag in `X-EMET-Source` on `POST /mcp`. The tag must be the tag on the key. The login is never the owner. The tags `owner` and `emet-console` are reserved: no sub-key is issued for them, a header login for them is refused, and a stored key for them cannot open a session. See `docs/DEPLOY.md`, Connecting clients, path B.

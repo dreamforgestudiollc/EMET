@@ -100,7 +100,7 @@ const SURFACES = [
   'CHANGELOG.md',
   'RELEASE_NOTES-0.3.8.md',
   'RELEASE_NOTES-0.3.9.md',
-  'RELEASE_NOTES-0.3.10.md',
+  'RELEASE_NOTES-0.4.0.md',
   'package.json',
   'server.json',
   '.env.example',
@@ -321,8 +321,8 @@ testGroup('published descriptions keep the ISO lead and stay dash-clean where re
     assert.equal(DASH.test(pkg.description), false, 'package.json description contains an em or en dash');
   });
 
-  test('in-repo 0.3.10 release notes name the sign-in fixes and the readiness route', () => {
-    const text = read('RELEASE_NOTES-0.3.10.md');
+  test('in-repo 0.4.0 release notes name the sign-in fixes and the readiness route', () => {
+    const text = read('RELEASE_NOTES-0.4.0.md');
     for (const needle of [
       'ISO 9001 7.5.3 / ISO 13485 4.2.5',
       'EMET_ADMIN_SETUP_TOKEN',
@@ -333,7 +333,7 @@ testGroup('published descriptions keep the ISO lead and stay dash-clean where re
       'connect passphrase',
       'admin password',
     ]) {
-      assert.ok(text.includes(needle), `RELEASE_NOTES-0.3.10.md missing ${needle}`);
+      assert.ok(text.includes(needle), `RELEASE_NOTES-0.4.0.md missing ${needle}`);
     }
   });
 
@@ -501,7 +501,7 @@ testGroup('the first admin password setup token is documented only because this 
   test('src reads EMET_ADMIN_SETUP_TOKEN, and the first-timer pages name it', () => {
     assert.equal(treeReadsToken, true);
     const hits = setupTokenHitsFrom(loadSurfaceFiles(ROOT));
-    for (const rel of ['README.md', 'docs/DEPLOY.md', 'docs/SETUP.md', 'docs/GUIDED-SETUP.md', '.env.example', 'site/index.html', 'CHANGELOG.md', 'RELEASE_NOTES-0.3.10.md']) {
+    for (const rel of ['README.md', 'docs/DEPLOY.md', 'docs/SETUP.md', 'docs/GUIDED-SETUP.md', '.env.example', 'site/index.html', 'CHANGELOG.md', 'RELEASE_NOTES-0.4.0.md']) {
       assert.ok(hits.includes(rel), `${rel} does not name EMET_ADMIN_SETUP_TOKEN`);
     }
   });
