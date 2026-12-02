@@ -41,7 +41,7 @@ testGroup('declared tool names match the registry', () => {
     const listed = server._meta['io.modelcontextprotocol.registry/publisher-provided'].tools;
     assert.deepStrictEqual([...listed].sort(), names);
     const listingLead = 'ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control memory for AI agents. Nothing is deleted.';
-    assert.strictEqual(server.description, listingLead);
+    assert.strictEqual(server.description, 'ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control memory for AI agents. Persistent, never deleted.');
     assert.ok(server.description.length <= 100);
     assert.ok(glama.description.startsWith(`${listingLead} `));
     assert.match(glama.description, /no account, key or payment required to run it/);

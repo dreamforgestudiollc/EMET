@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.dreamforgestudiollc/emet",
   "title": "EMET",
-  "description": "ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control memory for AI agents. Nothing is deleted.",
+  "description": "ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control memory for AI agents. Persistent, never deleted.",
   "version": "0.4.0",
   "websiteUrl": "https://dreamforgestudiollc.github.io/EMET/",
   "repository": {

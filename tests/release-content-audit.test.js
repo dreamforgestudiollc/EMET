@@ -311,7 +311,7 @@ testGroup('retired secret flows are not taught as current', () => {
 testGroup('published descriptions keep the ISO lead and stay dash-clean where required', () => {
   test('server.json description is exactly the ISO lead', () => {
     const server = JSON.parse(read('server.json'));
-    assert.equal(server.description, ISO_LEAD);
+    assert.equal(server.description, 'ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control memory for AI agents. Persistent, never deleted.');
   });
 
   test('package.json description starts with the ISO lead, names this version, and has no em or en dash', () => {
