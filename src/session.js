@@ -39,7 +39,7 @@ import { LAYERS } from './layers.js';
 import { parseMetadata } from './metadata.js';
 import { applyCloseCap, scopeFor, escalateSpeak, CLOSE_CAP } from './lessons-to-checks.js';
 import { isBotTag, botHandoffDoc, botRecordDir, mainRecordIds, echoId } from './session-graph.js';
-import { hasCarryForward, runCarryForwardClose, supersededStrikeSkipped, foreignContinuityProblems } from './carry-forward-close.js';
+import { hasCarryForward, runCarryForwardClose, supersededStrikeSkipped, foreignContinuityAdvice, sessionContinuityFacts, standingReceiptGuidance } from './carry-forward-close.js';
 
 const DOCS_COLLECTION = 'documents';
 const TRANSCRIPTS_COLLECTION = 'transcripts';
@@ -131,6 +131,12 @@ function toMillis(value) {
  * So parts are resolved as a set. Indices continue across parts rather than
  * restarting - part 1 ends at 5, part 2 opens at 6 - so contiguity is a
  * property of the whole session and cannot be judged from one part.
+ *
+ * The set is ordered by the exchange each part opens at, not by the part
+ * name. A base id is part number 0, so name order reads it before
+ * `_verbatim_part1`. On 2026-12-01 that order rejected a valid session:
+ * exchanges 1-4 were in `_verbatim_part1` and exchange 5 was in the base
+ * row. The ranges join. A real hole and a real overlap still fail.
  */
 const PART_SUFFIX = /_(?:verbatim_)?part(\d+)$/i;
 
@@ -141,6 +147,25 @@ function baseSessionId(sessionId) {
 function partNumber(sessionId) {
   const m = PART_SUFFIX.exec(sessionId);
   return m ? Number(m[1]) : 0;
+}
+
+/** The exchange this part opens at. Null when it holds no exchange. The
+ *  close walks parts in this order. The part name is only the tie break. */
+function openingIndex(doc) {
+  const exchanges = Array.isArray(doc && doc.exchanges) ? doc.exchanges : [];
+  if (!exchanges.length) return null;
+  const n = exchanges[0] && exchanges[0].exchange_index;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+}
+
+function comparePartsByOpening(a, b) {
+  const ao = openingIndex(a);
+  const bo = openingIndex(b);
+  if (ao === null && bo === null) return partNumber(a.session_id) - partNumber(b.session_id);
+  if (ao === null) return 1;
+  if (bo === null) return -1;
+  if (ao !== bo) return ao - bo;
+  return partNumber(a.session_id) - partNumber(b.session_id);
 }
 
 /** Escapes a session id for use inside a regular expression, so an id
@@ -219,7 +244,7 @@ export async function inspectSession(collection, requestedId) {
     };
   }
 
-  docs.sort((a, b) => partNumber(a.session_id) - partNumber(b.session_id));
+  docs.sort(comparePartsByOpening);
 
   // Single document saved under the base id: the whole session, unsplit.
   if (docs.length === 1 && partNumber(docs[0].session_id) === 0) {
@@ -401,7 +426,7 @@ export const BOT_RECEIPT_FIELDS = Object.freeze({
   transcript_session_id: RECEIPT_FIELDS.transcript_session_id,
   transcript_parts: RECEIPT_FIELDS.transcript_parts,
   transcript_exchanges: RECEIPT_FIELDS.transcript_exchanges,
-  handoff_doc: 'the bot\'s own handoff record, bots/<tag>/HANDOFF.md',
+  handoff_doc: 'the bot\'s own handoff record, HANDOFF/<tag>.md',
   handoff_version: RECEIPT_FIELDS.handoff_version
 });
 
@@ -453,6 +478,13 @@ function receiptDocId(entry) {
   return null;
 }
 
+/** Receipt labels a close returns. A bot's handoff label is the resolved id. */
+export function receiptFieldText(bot) {
+  const fields = { ...(bot ? BOT_RECEIPT_FIELDS : RECEIPT_FIELDS) };
+  if (bot && bot.handoff_doc) fields.handoff_doc = `the bot's own handoff record, ${bot.handoff_doc}`;
+  return fields;
+}
+
 /**
  * Compares receipts against what the store holds. Pure: `observed` is built by
  * sessionClose from the database, so the rule itself is testable without one.
@@ -469,7 +501,7 @@ export function checkReceipts(receipts, observed) {
   // A bot session (C1): observed.bot = {tag, handoff_doc, dir, main_records}.
   const bot = observed && observed.bot ? observed.bot : null;
   const tagOn = observed && observed.tag_handoffs === true;
-  const FIELDS = { ...(bot ? BOT_RECEIPT_FIELDS : RECEIPT_FIELDS) };
+  const FIELDS = receiptFieldText(bot);
   if (tagOn) {
     FIELDS.handoff_doc = 'the handoff this credential wrote last';
     FIELDS.handoff_view = 'the handoff_view stamp from initialize, including as_of';
@@ -771,10 +803,11 @@ export async function sessionClose(options = {}) {
     }
 
     // --- whose session (C1, 2026-10-01) -----------------------------------
-    // The session's tag is the source tag on its transcript. A tag with a
-    // bots/<tag>/HANDOFF.md record is a bot: its close checks the bot's own
-    // records and counts only that tag's revisions. With no such record, or a
-    // transcript that cannot be read, the close is exactly the host close.
+    // The session's tag is the source tag on its transcript. A tag listed in
+    // EMET_RECORD_DOCS is a bot: its close checks that bot's handoff
+    // (HANDOFF/<tag>.md, or legacy-compat bots/<tag>/HANDOFF.md while that
+    // is the copy in the store) and counts only that tag's revisions. With no such listing,
+    // or a transcript that cannot be read, the close is exactly the host close.
     let sessionTag = null;
     let sessionTags = [];
     if (transcript.present === true && transcript.base_session_id) {
@@ -787,8 +820,9 @@ export async function sessionClose(options = {}) {
         ({ tag: sessionTag, tags: sessionTags } = sessionTagOf(rows));
       } catch { sessionTag = null; }
     }
-    const bot = sessionTag && isBotTag(sessionTag)
-      ? { tag: sessionTag, handoff_doc: botHandoffDoc(sessionTag), dir: botRecordDir(sessionTag), main_records: mainRecordIds() }
+    const botHandoff = sessionTag && isBotTag(sessionTag) ? await botHandoffDoc(sessionTag, conn.db) : null;
+    const bot = botHandoff
+      ? { tag: sessionTag, handoff_doc: botHandoff, dir: botRecordDir(sessionTag), main_records: mainRecordIds() }
       : null;
     // A console note is not a host session. It does not revise STATE or HANDOFF.
     const consoleNote = sessionTag === 'emet-console';
@@ -796,7 +830,7 @@ export async function sessionClose(options = {}) {
     const choices = handoffIdsFor(sessionTag);
     const namedHandoff = receipts && typeof receipts.handoff_doc === 'string' ? receipts.handoff_doc : null;
     const sessionHandoff = choices
-      ? ((namedHandoff && choices.includes(namedHandoff)) ? namedHandoff : choices[0])
+      ? ((namedHandoff && choices.includes(namedHandoff)) ? namedHandoff : (bot ? bot.handoff_doc : choices[0]))
       : (bot ? bot.handoff_doc : handoffDoc());
 
     // --- continuity documents --------------------------------------------
@@ -1017,6 +1051,19 @@ export async function sessionClose(options = {}) {
     const storeMissing = [...missing];
     const boardId = setting('STATE_DOC', 'STATE.md');
     const boardUpdated = documents.some((d) => d && d.doc_id === boardId && d.updated_this_session);
+    const sessionBaseForClose = transcript && transcript.base_session_id ? transcript.base_session_id : null;
+    let continuityAnchorMs = startMs;
+    if (sessionBaseForClose) {
+      try {
+        const openRow = await conn.db.collection(`${COLLECTION_PREFIX}sessions`).findOne(
+          { _id: sessionBaseForClose },
+          { projection: { opened_at: 1 } }
+        );
+        const openedMs = toMillis(openRow && openRow.opened_at);
+        if (openedMs != null) continuityAnchorMs = openedMs;
+      } catch { /* the window start remains the anchor */ }
+    }
+    const continuityFacts = sessionBaseForClose ? await sessionContinuityFacts(conn.db, sessionBaseForClose) : [];
     const receiptCheck = checkReceipts(receipts, {
       documents,
       episodic: receiptEpisodic,
@@ -1026,19 +1073,29 @@ export async function sessionClose(options = {}) {
       ...(bot ? { bot } : {}),
       ...(tagHandoffMode() !== 'off' ? { tag_handoffs: true, board_updated: boardUpdated } : {})
     });
+    const continuityAdvice = foreignContinuityAdvice({
+      receipts,
+      writers: continuityWriters,
+      handoffDoc: sessionHandoff,
+      sessionBase: sessionBaseForClose,
+      documents,
+      anchorMs: continuityAnchorMs,
+      factIds: continuityFacts
+    });
+    const standingClose = continuityAdvice.standingClose === true;
+    if (standingClose) {
+      for (let i = 0; i < receiptCheck.problems.length; i++) {
+        if (/^handoff was not the last write /.test(receiptCheck.problems[i])) {
+          receiptCheck.problems[i] = 'handoff was not the last write because the session record is newer than the standing tip. Do not rewrite the handoff. Close with carry_forward citing the current tip.';
+        }
+      }
+    }
     for (const p of receiptCheck.problems) {
       if (consoleNote && /^receipt missing: (board_|handoff_)/.test(p)) continue;
       if (consoleNote && /^(STATE\.md|HANDOFF\.md) /.test(p)) continue;
       missing.push(p);
     }
-    const foreign = foreignContinuityProblems({
-      receipts,
-      writers: continuityWriters,
-      handoffDoc: sessionHandoff,
-      sessionBase: transcript && transcript.base_session_id ? transcript.base_session_id : null,
-      documents
-    });
-    for (const p of foreign) {
+    for (const p of continuityAdvice.problems) {
       receiptCheck.problems.push(p);
       missing.push(p);
     }
@@ -1103,6 +1160,18 @@ export async function sessionClose(options = {}) {
       warnings.push(note);
       speak.push(note);
     }
+    const standingGuidance = standingClose ? standingReceiptGuidance(
+      (bot ? [bot.handoff_doc] : mainRecordIds()).filter(Boolean).map((docId) => {
+        const doc = documents.find((item) => item && item.doc_id === docId);
+        return doc && doc.exists && Number.isInteger(doc.version) ? { doc_id: docId, version: doc.version } : null;
+      }).filter(Boolean)
+    ) : '';
+    if (standingClose) {
+      const note = 'The current continuity tips were written before this session and are still in force. Close with carry_forward citing those tips. ' +
+        standingGuidance + ' Do not rewrite them.';
+      warnings.push(note);
+      speak.push(note);
+    }
 
     let handoffView = null;
     if (tagHandoffMode() !== 'off') {
@@ -1154,7 +1223,7 @@ export async function sessionClose(options = {}) {
       warnings,
       ...(attributionWarnings.length ? { attribution_warnings: attributionWarnings } : {}),
       protocol: CLOSE_PROTOCOL,
-      receipt_fields: bot ? BOT_RECEIPT_FIELDS : RECEIPT_FIELDS,
+      receipt_fields: receiptFieldText(bot),
       instructions:
         'Say every line of `speak` to the user, in order, as given. A wrap that leaves out `speak` is a failed ' +
         'close even when the state is complete. ' +
@@ -1166,6 +1235,11 @@ export async function sessionClose(options = {}) {
             'Say the `speak` lines, including the list, and wait for the user\'s word. The counter does not reset ' +
             'on a changed receipt; a close that would be complete is still accepted if the user directs the fix. ' +
             'Each line of `missing` has a `scope` in `scope`: touch only what it names.'
+          : standingClose
+          ? 'The session is NOT saved. A receipt close cannot match. The continuity versions in force were written before this session and are still the tips. No newer version exists. ' +
+            'Close with carry_forward citing those tips. ' + standingGuidance + ' Do not rewrite them for this close. ' +
+            'A session that wrote a working document writes its handoff and board, then uses a normal receipt close. A bot cites its own handoff and does not cite HANDOFF.md or STATE.md. ' +
+            'Transcripts stay. A declared source is not authority.'
           : strikeSkipped
           ? 'The session is NOT saved. HANDOFF or STATE moved because a later session wrote them, so these receipts cannot match. ' +
             'This blocked close was not counted, and it does not escalate. Do not retry this receipt close. ' +
@@ -1190,4 +1264,4 @@ export async function sessionClose(options = {}) {
   }
 }
 
-export default { sessionClose, CLOSE_PROTOCOL, RECEIPT_FIELDS, BOT_RECEIPT_FIELDS, checkReceipts, buildSpeak, sessionTagOf, hubRecordsMessage };
+export default { sessionClose, CLOSE_PROTOCOL, RECEIPT_FIELDS, BOT_RECEIPT_FIELDS, receiptFieldText, checkReceipts, buildSpeak, sessionTagOf, hubRecordsMessage };

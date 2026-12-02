@@ -218,9 +218,9 @@ testGroup('server refusals', () => {
       await fs.promises.rm(other, { recursive: true, force: true });
     }
   });
-  test('a bundled copy inside the release with requires >=0.4.0 is SR-06, off, and still listed', async () => {
+  test('a bundled copy inside the release with requires >=0.5.0 is SR-06, off, and still listed', async () => {
     const release = await tempRelease(['neurendipity'], (manifest) => {
-      manifest.requires = { emet: '>=0.4.0' };
+      manifest.requires = { emet: '>=0.5.0' };
       manifest.defaultOn = true;
     });
     try {
@@ -452,7 +452,7 @@ testGroup('server refusals', () => {
       seated = await seatGems({ root, releaseRoot: root, log: quiet().log });
       rows = byId(seated);
       assert.strictEqual(rows['lean-six-sigma'].loadable, true, rows['lean-six-sigma'].reason);
-      await writeGemJson(lss, (manifest) => { manifest.requires.emet = '>=0.4.0'; });
+      await writeGemJson(lss, (manifest) => { manifest.requires.emet = '>=0.5.0'; });
       seated = await seatGems({ root, releaseRoot: root, log: quiet().log });
       rows = byId(seated);
       assert.strictEqual(rows['lean-six-sigma'].loadable, false);

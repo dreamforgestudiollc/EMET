@@ -46,8 +46,8 @@ export function condenseActor(raw, current) {
 
 /**
  * A bot tag for this gate. EMET_RECORD_DOCS misses the hub: that tag is not
- * listed as bots/<tag>/HANDOFF.md. EMET_HUB_TAG is a bot. The owner password
- * does not change this.
+ * listed as bots/<tag>/HANDOFF.md (legacy-compat: that listing is not the
+ * handoff). EMET_HUB_TAG is a bot. The owner password does not change this.
  */
 export function isCondenseBotTag(tag) {
   if (typeof tag !== 'string') return false;

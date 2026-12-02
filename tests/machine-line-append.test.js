@@ -131,6 +131,63 @@ testGroup('the append door', () => {
     assert.strictEqual(transcriptCount(bare, jumped), 0);
   });
 
+  test('a base id continues part 1 instead of opening a base row', async () => {
+    const store = makeStore();
+    const base = '2026-12-01_part-continuity';
+    const part1 = `${base}_verbatim_part1`;
+    store.collection('transcripts').docs.push({
+      session_id: part1,
+      exchange_count: 4,
+      exchanges: [1, 2, 3, 4].map((n) => ({
+        exchange_index: n,
+        user_message: 'u',
+        assistant_message: 'a',
+        timestamp: 1
+      }))
+    });
+    const fifth = await append(store, {
+      session_id: base,
+      exchange_index: 5,
+      assistant_message: BARE
+    });
+    assert.strictEqual(fifth.session_id, part1);
+    assert.strictEqual(fifth.exchange_index, 5);
+    assert.strictEqual(transcriptCount(store, base), 0);
+    const saved = store.collection('transcripts').docs.find((d) => d.session_id === part1);
+    assert.deepStrictEqual(saved.exchanges.map((e) => e.exchange_index), [1, 2, 3, 4, 5]);
+  });
+
+  test('a superseded part is never changed by an append that names the base id', async () => {
+    const store = makeStore();
+    const base = '2026-12-01_part-continuity';
+    const part1 = `${base}_verbatim_part1`;
+    const held = [1, 2, 3, 4].map((n) => ({
+      exchange_index: n,
+      user_message: 'u',
+      assistant_message: 'a',
+      timestamp: 1
+    }));
+    store.collection('transcripts').docs.push({
+      _id: 'old-part',
+      session_id: part1,
+      exchange_count: 4,
+      superseded_by: 'gone',
+      exchanges: held
+    });
+    const fifth = await append(store, {
+      session_id: base,
+      exchange_index: 5,
+      assistant_message: BARE
+    });
+    const old = store.collection('transcripts').docs.find((d) => d._id === 'old-part');
+    assert.deepStrictEqual(old.exchanges.map((e) => e.exchange_index), [1, 2, 3, 4]);
+    assert.strictEqual(old.exchange_count, 4);
+    assert.strictEqual(old.superseded_by, 'gone');
+    assert.strictEqual(fifth.session_id, base);
+    const opened = store.collection('transcripts').docs.find((d) => d.session_id === base);
+    assert.deepStrictEqual(opened.exchanges.map((e) => e.exchange_index), [5]);
+  });
+
   test('with no machine table the check is not enforced, including at index 2', async () => {
     const store = makeStore();
     const sid = '2026-11-03_no-table_verbatim_part1';

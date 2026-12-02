@@ -18,7 +18,9 @@ export const PRIVATE_WORD_DIGESTS = new Set([
 // Private tree paths. Built so this file does not contain the contiguous path.
 export const PRIVATE_TREE_PATHS = Object.freeze([
   new RegExp('/' + 'workspace' + '\\b'),
-  new RegExp('/' + 'cursor' + '/' + 'stores' + '\\b')
+  new RegExp('/' + 'cursor' + '/' + 'stores' + '\\b'),
+  new RegExp('/' + 'agent' + '/' + 'repos' + '/'),
+  new RegExp('EMET' + '-private' + '/')
 ]);
 export const digest = (w) => crypto.createHash('sha256').update(w).digest('hex').slice(0, 16);
 

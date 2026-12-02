@@ -37,7 +37,7 @@ export const SUBKEY_SESSION_STEPS = Object.freeze([
   'After expiry, the grace window still accepts that pair. The handle alone does not mint a session.',
   'A chat key is the kind the owner stored. A chat whose handle expired with no wrap-up record is marked unwrapped, and the next open with the key is still allowed. The reply tells the user to go back and wrap that chat up.',
   'A wrap-up record for that tag, written between the handle and now, lets the old session close into the new one.',
-  'The owner, or a new open with the same key, carry-forward closes a stranded session of that key. Another key does not.',
+  'The owner can close any non-closed session of this key, including a live one, without the handle. A new open with the same key closes a stranded session of that key. Another key does not.',
   'Past the grace window, or when the link is already ended, the sweep records auto_closed. The row and the transcript stay. A status read is not refused and does not write handle_expired.'
 ]);
 

@@ -30,6 +30,8 @@ import { isLegacyBoundHostSpelling } from './bound-door.js';
 import { assignCode } from './error-codes.js';
 import { parseReceipts } from './session.js';
 import { storeFor, sweepFlagOffLiveSessions } from './subkey-store.js';
+import { OWNER_LOGIN_TAG } from './grants.js';
+import { CONSOLE_SOURCE_TAG } from './console-session.js';
 import { retainSessionClose } from './session-graph.js';
 import {
   UNWRAPPED_NOTICE, RENEW_MESSAGE,
@@ -58,6 +60,18 @@ const OWNER_ONLY_TOOLS = Object.freeze(new Set([
 ]));
 
 const KEY_RE = /^emk_([0-9a-f]{32})_([A-Za-z0-9_-]{43})$/;
+
+/** The owner login tag and the console tag are identities, not bot tags. */
+const RESERVED_SUBKEY_TAGS = new Set([OWNER_LOGIN_TAG, CONSOLE_SOURCE_TAG]);
+
+export function isWellFormedSubkey(token) {
+  return KEY_RE.test(typeof token === 'string' ? token.trim() : '');
+}
+
+export function reservedSubkeyTag(tag) {
+  const text = typeof tag === 'string' ? tag.trim() : '';
+  return RESERVED_SUBKEY_TAGS.has(text);
+}
 const HANDLE_RE = /^emh_[A-Za-z0-9_-]{43}$/;
 const NONCE_RE = /^emn_[A-Za-z0-9_-]{43}$/;
 
@@ -752,6 +766,7 @@ export async function requestSubkey(deps, actor, { tag, client_kind } = {}, regi
   const list = registryOf(registry);
   const t = tagAllowed(tag, list);
   if (!t) throw refusal('emet_subkey_request: "tag" must be an exact member of EMET_SOURCE_TAGS. Nothing was changed.');
+  if (reservedSubkeyTag(t)) throw refusal(`emet_subkey_request: source tag "${t}" is reserved. A sub-key is not issued for it. Nothing was changed.`);
   if (isLegacyBoundHostSpelling(t)) throw assignCode(refusal('emet_subkey_request: use bound-host. Nothing was changed.'), 'EMET-AUTH-045');
   const nonce = `${NONCE_PREFIX}${b64(32)}`;
   const key_id = hexId();
@@ -1094,7 +1109,10 @@ export async function endSubkeySession(deps, actor, ownerId, { tag, key_id, reas
 
 function lookupUsable(data, keyId, secret, peppers, now) {
   const row = keyById(data, keyId);
-  const macOk = !!(row && row.secret_hmac && verifyMac(row.secret_hmac, secret, peppers));
+  // Always compare. A missing row still runs verifyMac so an unknown key
+  // does not return before the HMAC. verifyMac compares a stand-in when
+  // the record has no mac.
+  const macOk = verifyMac(row && row.secret_hmac, secret, peppers);
   if (!row || !macOk) return { row: row || null, ok: false, changed: false, reason: 'mismatch' };
   if (row.status === 'grace' && past(row.grace_until, now)) {
     row.status = 'revoked';
@@ -1134,16 +1152,20 @@ function keyRefusal(msg) {
 export async function verifyPresentedKey(deps, { token, tag, registry, now = new Date() } = {}) {
   if (!subkeysEnabled()) throw keyRefusal('sub-keys are off (EMET_SUBKEYS is not 1). Nothing was granted.');
   const peppers = requirePepper();
-  const parts = splitKeyToken(typeof token === 'string' ? token.trim() : '');
-  if (!parts) throw keyRefusal('this sub-key does not match an active key. Nothing was granted.');
+  const presented = typeof token === 'string' ? token.trim() : '';
+  const parts = splitKeyToken(presented);
+  if (!parts) {
+    verifyMac(null, presented, peppers);
+    throw keyRefusal('this sub-key does not match an active key. Nothing was granted.');
+  }
   const posted = typeof tag === 'string' ? tag.trim() : '';
-  if (!posted) throw keyRefusal('pass source, the tag on this key. Nothing was granted.');
   let found = null;
   await edit(deps, (data) => {
     ensureMaps(data);
     found = lookupUsable(data, parts.key_id, parts.secret, peppers, now);
     return found.changed === true;
   });
+  if (!posted) throw keyRefusal('pass source, the tag on this key. Nothing was granted.');
   if (!found || !found.ok) {
     const named = found && found.row && typeof found.row.tag === 'string' ? found.row.tag : '';
     if (found && found.reason === 'expired') {
@@ -1158,10 +1180,18 @@ export async function verifyPresentedKey(deps, { token, tag, registry, now = new
   if (posted !== bound) {
     throw keyRefusal(`source tag "${posted}" is not the tag on this key ("${bound}"). Nothing was granted.`);
   }
+  if (reservedSubkeyTag(bound)) {
+    throw keyRefusal(`source tag "${bound}" is reserved. Nothing was granted.`);
+  }
   if (!tagAllowed(bound, registry)) {
     throw keyRefusal(`source tag "${bound}" is not registered. Nothing was granted.`);
   }
-  return { tag: bound, key_id: found.row.key_id, client_kind: clientKindOf(found.row) };
+  return {
+    tag: bound,
+    key_id: found.row.key_id,
+    client_kind: clientKindOf(found.row),
+    expires_at: found.row.expires_at || null
+  };
 }
 
 /**
@@ -1274,6 +1304,9 @@ export async function prepareSubkeyCall(ctx, actor, args, toolName) {
     if (outcome.fail) throw refusal(presentFailure(outcome.fail));
     clearPresent(bucket);
     if (outcome.collision) throw refusal('this sub-key already has a live session. Close it, or ask the owner to end it, before opening another. Nothing was opened.');
+    if (reservedSubkeyTag(outcome.tag)) {
+      throw refusal(`emet_session_open: source tag "${outcome.tag}" is reserved. Nothing was opened.`);
+    }
     let wrapFound = false;
     if (outcome.kind === 'chat' && priorOpened) wrapFound = await wrapUpFound(ctx, outcome.tag, priorOpened, now);
     openPlans.set(actor, { handle: priorHandle, wrapFound, prior_open_id: priorId });
@@ -1328,7 +1361,10 @@ export async function prepareSubkeyCall(ctx, actor, args, toolName) {
             : 'this sub-key session is no longer live; open a new session';
         throw refusal(`${why}. Nothing was written.`);
       }
+      const ownerClose = toolName === 'emet_session_close'
+        && actorIsOwner(actor, (ctx && ctx.ownerId) || (actor && actor.ownerId));
       if (!HANDLE_RE.test(handle)) {
+        if (ownerClose) return;
         const throttled = noteFailure(bucket, now);
         throw refusal(throttled || `session ${base} is a sub-key session; pass its session_handle. Nothing was written.`);
       }
@@ -1490,15 +1526,39 @@ export function takeOpenNotice(actor) {
 }
 
 /**
- * Release a sub-key session when its own close completes. The caller
- * presents that session's key and its handle. An expired handle still
- * releases when the key matches. A different key releases nothing.
+ * Release a sub-key session when its own close completes. The opener
+ * presents that session's key and its handle. A completed close by the
+ * owner door, or by the key door that opened the session, releases that
+ * slot with no handle and clears the key's live pointer. An expired handle
+ * still releases when the key matches. A different key releases nothing.
  */
+function openerMatches(session, opener) {
+  if (!session || !opener) return false;
+  if (opener.keyId && session.key_id === opener.keyId) return true;
+  return !!(opener.tag && session.tag === opener.tag);
+}
+
 export async function releaseClosedSession(deps, base, now = new Date(), proof = null) {
   if (!subkeysEnabled() || !base) return null;
   const handle = proof && typeof proof.handle === 'string' ? proof.handle.trim() : '';
   const token = proof && typeof proof.subkey === 'string' ? proof.subkey.trim() : '';
   const parts = splitKeyToken(token);
+  const ownerRelease = !!(proof && proof.owner === true);
+  const opener = proof && proof.opener && typeof proof.opener === 'object' ? proof.opener : null;
+  if ((!HANDLE_RE.test(handle) || !parts) && (ownerRelease || opener)) {
+    let released = null;
+    await edit(deps, (data) => {
+      ensureMaps(data);
+      let rows = sessionsForBase(data, base).filter((s) => s && !isTerminalState(s.state));
+      if (!ownerRelease) rows = rows.filter((s) => openerMatches(s, opener));
+      if (!rows.length) return false;
+      const reason = ownerRelease ? 'owner close' : 'session closed';
+      for (const s of rows) carryForwardClose(data, s, now, reason, 'session_closed', null);
+      released = { session_id: base, state: 'closed', by: ownerRelease ? 'owner' : 'key' };
+      return true;
+    });
+    return released;
+  }
   if (!HANDLE_RE.test(handle) || !parts) return null;
   const peppers = pepperState();
   if (!peppers) return null;

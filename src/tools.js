@@ -2322,6 +2322,47 @@ async function exchangeIndexesOnOtherParts(col, sessionId) {
   return found;
 }
 
+function highestExchange(doc) {
+  const exchanges = Array.isArray(doc && doc.exchanges) ? doc.exchanges : [];
+  let end = null;
+  for (const e of exchanges) {
+    const n = Number(e && e.exchange_index);
+    if (Number.isInteger(n) && n >= 1 && (end === null || n > end)) end = n;
+  }
+  return end;
+}
+
+function mintedPartNumber(id) {
+  const m = /_verbatim_part(\d+)$/.exec(String(id || ''));
+  return m ? Number(m[1]) : 0;
+}
+
+/**
+ * The live minted part of `base` (`<base>` or `<base>_verbatim_partN`) whose
+ * exchanges end latest. A higher part number breaks a tie. A superseded
+ * part is not a candidate: revise_transcript keeps that row and does not
+ * edit it. Null when no live minted part remains, or when the store cannot
+ * list parts. The caller then inserts at the named id, the same as an
+ * append into a session that has no part yet.
+ */
+async function latestMintedPart(col, base) {
+  if (!base || typeof col.find !== 'function') return null;
+  const escaped = String(base).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mintedRe = new RegExp(`^${escaped}(_verbatim_part\\d+)?$`);
+  const cursor = col.find({ session_id: { $regex: `^${escaped}(_verbatim_part\\d+)?$` } });
+  const found = cursor && typeof cursor.toArray === 'function' ? await cursor.toArray() : [];
+  const rows = (Array.isArray(found) ? found : []).filter((d) => d && mintedRe.test(String(d.session_id || '')) && !d.superseded_by);
+  if (!rows.length) return null;
+  return rows.reduce((best, doc) => {
+    const bb = highestExchange(best);
+    const dd = highestExchange(doc);
+    const bestEnd = bb === null ? -1 : bb;
+    const docEnd = dd === null ? -1 : dd;
+    if (docEnd !== bestEnd) return docEnd > bestEnd ? doc : best;
+    return mintedPartNumber(doc.session_id) > mintedPartNumber(best.session_id) ? doc : best;
+  });
+}
+
 export async function transcriptAppend(args = {}, logger = null) {
   const session_id = args.session_id;
   const user_message = args.user_message;
@@ -2358,6 +2399,17 @@ export async function transcriptAppend(args = {}, logger = null) {
     let live = await col.findOne({ session_id: part, superseded_by: { $in: [null, undefined] } })
       || await col.findOne({ session_id: part });
 
+    // A named id with no row must not open a second document. Continue the
+    // part whose exchanges end latest (2026-12-01: exchange 5 named the base
+    // id and landed there while exchanges 1-4 were already in _verbatim_part1).
+    if (!live) {
+      const continued = await latestMintedPart(col, baseFromPart(part));
+      if (continued) {
+        part = continued.session_id;
+        live = continued;
+      }
+    }
+
     if (live && shouldStartNewPart(live.exchange_count || (live.exchanges || []).length)) {
       const n = partNumber(part) + 1;
       part = partId(baseFromPart(part), n);
@@ -2366,6 +2418,9 @@ export async function transcriptAppend(args = {}, logger = null) {
 
     const exchanges = (live && live.exchanges) || [];
     const idx = Number.isFinite(exchange_index) ? exchange_index : nextExchangeIndex(exchanges);
+    // The presence check and the push are not one write. Two concurrent
+    // appends of a new index can both pass this read and both push. That
+    // race is pre-existing. This change does not close it.
     if (exchanges.some((e) => Number(e.exchange_index) === idx)) {
       return { session_id: part, exchange_index: idx, already_present: true, exchange_count: exchanges.length };
     }
@@ -2875,8 +2930,8 @@ function _refuseRecordAmendment(doc_id, tool) {
 /**
  * The main records are the hub's (C1, 2026-10-01; review note section
  * 3.5). write_doc and patch_doc refuse the main HANDOFF.md or STATE.md when the
- * write's source is a bot tag (bots/<tag>/HANDOFF.md listed in
- * EMET_RECORD_DOCS), and nothing is written. So do the other doors that can
+ * write's source is a bot tag (legacy-compat: bots/<tag>/HANDOFF.md listed in
+ * EMET_RECORD_DOCS is the switch, not the handoff), and nothing is written. So do the other doors that can
  * change a main record (Reviewer's F1 on PR 2): retire_doc, rename_doc (from
  * or onto one) and accept_nonconformance - retire and rename set retired_by,
  * not updated_by, so the close alone could not see them. The source is the one the door
@@ -3120,8 +3175,9 @@ function refuseBotMainRecordOne(doc_id, updated_by, tool, options = {}) {
  * under any bot tag, for every document, not only the main records
  * refuseBotMainRecord covers. Rename retires its old id, so it is refused
  * too. The tag is the one the door would stamp: the caller's, else
- * EMET_SOURCE_TAG. Hosts and the hub have no bots/<tag>/HANDOFF.md record
- * and are unaffected. Nothing is written when refused.
+ * EMET_SOURCE_TAG. Hosts and the hub have no bots/<tag>/HANDOFF.md listing in
+ * EMET_RECORD_DOCS (legacy-compat: that listing is the bot-tag switch, not the
+ * handoff) and are unaffected. Nothing is written when refused.
  */
 export function refuseBotRetireRename(tag, tool) {
   for (const t of rightsTags(tag)) refuseBotRetireRenameOne(t, tool);
@@ -4281,11 +4337,11 @@ export async function inviteCreate(dbManager, { display_name, scopes, days, sour
   }
   const registry = registeredSourceTags();
   const tag = typeof source === 'string' ? source.trim() : '';
-  if (registry.length && tag && !registry.includes(tag)) {
-    throw new ValidationError('source', 'A guest invite source must be a registered tag. Nothing was created.', { code: 'EMET-AUTH-032' });
-  }
   if (isLegacyBoundHostSpelling(tag)) {
     throw new ValidationError('source', 'use bound-host. Nothing was created.', { code: 'EMET-AUTH-045' });
+  }
+  if (registry.length && tag && !registry.includes(tag)) {
+    throw new ValidationError('source', 'A guest invite source must be a registered tag. Nothing was created.', { code: 'EMET-AUTH-032' });
   }
   const out = await createInvite(dbManager.db, {
     created_by: actor,
@@ -4324,11 +4380,11 @@ export async function memberAccessCreate(dbManager, { display_name, days, source
   if (!actor) throw new ValidationError('Only the owner can create EMET Member Access', { code: 'EMET-AUTH-037' });
   const registry = registeredSourceTags();
   const tag = typeof source === 'string' ? source.trim() : '';
-  if (registry.length && tag && !registry.includes(tag)) {
-    throw new ValidationError('source', 'A member code source must be a registered tag. Nothing was created.', { code: 'EMET-AUTH-035' });
-  }
   if (isLegacyBoundHostSpelling(tag)) {
     throw new ValidationError('source', 'use bound-host. Nothing was created.', { code: 'EMET-AUTH-045' });
+  }
+  if (registry.length && tag && !registry.includes(tag)) {
+    throw new ValidationError('source', 'A member code source must be a registered tag. Nothing was created.', { code: 'EMET-AUTH-035' });
   }
   const out = await createMemberAccess(dbManager.db, { created_by: actor, display_name, days: days || 14, source_tag: tag || null });
   logger?.info?.('EMET Member Access created', { display_name: out.display_name });
@@ -4957,7 +5013,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "emet_session_close",
-    description: "Call this when the session is ending - the user says goodbye, asks you to wrap up, mentions restarting or opening a new session, or you are about to run out of room. An acknowledgement of the turn just completed - thanks, great, perfect - is not a session end; if it is ambiguous, ask rather than close. Checks whether this session's work has actually been written to the store and reports exactly what is missing. It does not write anything itself. RECEIPTS ARE REQUIRED: pass `receipts` naming what you wrote and read back for each close step - working documents, the episodic session record id, the board and its version, the transcript part ids and highest exchange index as query_transcripts returned them, and the handoff version (written last). Each receipt is compared with the store; omitted or mismatched receipts, a handoff that was not the last write, or a transcript no layer entry cites (derived_from) return state 'blocked'. Each missing line carries a `scope`: touch only what it names. THREE blocked closes on one session return state 'escalate': stop retrying, say the `speak` lines, and hand the user the list - the counter does not reset on a changed receipt, only with a new session. Say every line of the returned `speak` to the user, in order - a wrap that leaves it out is a failed close. A records/ session disposition is not a receipt and does not make this call complete. Pass carry_forward only for an old open session whose HANDOFF and STATE a later session already advanced. The owner door, or the credential that wrote the session, cites the current conforming records/ disposition (CARRIED_FORWARD, SUPERSEDED_BY_LATER_SESSION, or ABANDONED_NO_TRANSCRIPT) and those later versions. RETAINED_OPEN_CRITICAL stays open. A declared source is not authority. Transcripts are not deleted. A refused carry_forward is not counted. A receipt close blocked only because a later session holds HANDOFF or STATE stays blocked and is not counted. A same-session close is unchanged. When EMET_TAG_HANDOFFS is warn or enforce, every tag uses one receipt set: handoff_doc, handoff_version, and handoff_view (the stamp from initialize, including as_of). A stamp without as_of blocks the close. A board receipt is required only when this credential patched the board. The result echoes handoff_view. The continuity-currency gate stays warn-only and does not refuse the close. Never tell the user their session is saved unless this returns state 'complete'.",
+    description: "Call this when the session is ending - the user says goodbye, asks you to wrap up, mentions restarting or opening a new session, or you are about to run out of room. An acknowledgement of the turn just completed - thanks, great, perfect - is not a session end; if it is ambiguous, ask rather than close. Checks whether this session's work has actually been written to the store and reports exactly what is missing. It does not write anything itself. RECEIPTS ARE REQUIRED: pass `receipts` naming what you wrote and read back for each close step - working documents, the episodic session record id, the board and its version, the transcript part ids and highest exchange index as query_transcripts returned them, and the handoff version (written last). Each receipt is compared with the store; omitted or mismatched receipts, a handoff that was not the last write, or a transcript no layer entry cites (derived_from) return state 'blocked'. Each missing line carries a `scope`: touch only what it names. THREE blocked closes on one session return state 'escalate': stop retrying, say the `speak` lines, and hand the user the list - the counter does not reset on a changed receipt, only with a new session. Say every line of the returned `speak` to the user, in order - a wrap that leaves it out is a failed close. A records/ session disposition is not a receipt and does not make this call complete. Pass carry_forward when a later session already advanced this session's handoff and board, or when those versions in force were written before this session, are still the tips, and this session wrote no working document. The owner door, or the credential that wrote the session, cites the current conforming records/ disposition (CARRIED_FORWARD, SUPERSEDED_BY_LATER_SESSION, or ABANDONED_NO_TRANSCRIPT) and those versions. For a standing tip, carried_forward_to may contain only the version citations this close requires and the sentence \"nothing further needs carrying\", joined by a comma, a semicolon, or and. Any other text is refused. The close result shows one valid field for this caller. A bot's field names that bot's handoff only, not HANDOFF.md or STATE.md. A bot cites its own handoff and does not cite HANDOFF.md or STATE.md. A newer tip than the citation is refused. A session that wrote a working document the cited tip does not record is refused. RETAINED_OPEN_CRITICAL stays open. A declared source is not authority. Transcripts are not deleted. A refused carry_forward is not counted. A receipt close blocked only because a later session holds HANDOFF or STATE stays blocked and is not counted. A same-session close is unchanged. When EMET_TAG_HANDOFFS is warn or enforce, every tag uses one receipt set: handoff_doc, handoff_version, and handoff_view (the stamp from initialize, including as_of). A stamp without as_of blocks the close. A board receipt is required only when this credential patched the board. The result echoes handoff_view. The continuity-currency gate stays warn-only and does not refuse the close. Never tell the user their session is saved unless this returns state 'complete'.",
     inputSchema: {
       type: "object",
       properties: {
@@ -4973,7 +5029,7 @@ const TOOL_DEFINITIONS = [
             transcript_parts: { type: "array", items: { type: "string" }, description: "Part ids query_transcripts returned for this session." },
             transcript_exchanges: { type: "number", description: "Highest exchange index query_transcripts returned." },
             handoff_version: { type: "number", description: "Version of the handoff, written last." },
-            handoff_doc: { type: "string", description: "The handoff this credential wrote last. The hub names HANDOFF.md. Another write tag names HANDOFF/<tag>.md. A bot may still name bots/<tag>/HANDOFF.md until that id is renamed." },
+            handoff_doc: { type: "string", description: "The handoff this credential wrote last. The hub names HANDOFF.md. A bot names HANDOFF/<tag>.md. legacy-compat: bots/<tag>/HANDOFF.md only while that document is the copy in the store and HANDOFF/<tag>.md is not." },
             handoff_view: { type: "object", description: "When EMET_TAG_HANDOFFS is warn or enforce: the stamp from initialize, with as_of, person, inputs, board, and view_sha256. A stamp without as_of is refused." }
           }
         },
@@ -4989,7 +5045,7 @@ const TOOL_DEFINITIONS = [
             disposition_version: { type: "number", description: "Version of that document now in force." },
             citations: {
               type: "array",
-              description: "Later continuity records that superseded this session's receipts. A host session cites the current HANDOFF and STATE versions. A bot session cites its own handoff.",
+              description: "Continuity versions in force. A later session's handoff and board, or the current tips when this session wrote no working document and the disposition names those tips. A host session cites HANDOFF and STATE. A bot session cites its own handoff and does not cite the main records.",
               items: {
                 type: "object",
                 properties: {
@@ -5079,7 +5135,7 @@ for (const t of TOOL_DEFINITIONS) {
 }
 const SESSION_HANDLE_INPUT = {
   type: 'string',
-  description: 'Required on every write in a session opened with a sub-key. The session_handle emet_session_open returned once. It is not repeated in receipts, logs, or session_graph.'
+  description: 'Required on every write in a session opened with a sub-key. The session_handle emet_session_open returned once. It is not repeated in receipts, logs, or session_graph. The owner door may carry_forward or close that session with a current conforming records/ disposition and no handle, including a live session. A guest, a declared source, and another key still pass the handle. The handle is still required for an ordinary write.'
 };
 const SUBKEY_OPEN_INPUT = {
   type: 'string',

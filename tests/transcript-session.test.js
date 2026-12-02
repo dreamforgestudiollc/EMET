@@ -75,7 +75,11 @@ function fakeSessions(closed = [], { failRead = false, transcripts = [], failPos
     async findOne(q) { if (failTranscriptRead) throw new Error('transcripts down'); const d = transcripts.find((x) => matches(x, q)); return d ? { ...d } : null; }, // a copy, as the driver returns
     async insertOne(doc) { if (failTranscriptWrite) throw new Error('write failed'); const _id = doc._id ?? `t${++seq}`; transcripts.push({ ...doc, _id }); return { insertedId: _id }; },
     async updateOne(q, u) { if (failTranscriptWrite) throw new Error('write failed'); const d = transcripts.find((x) => matches(x, q)); if (!d) return { matchedCount: 0, modifiedCount: 0 }; applyUpdate(d, u); return { matchedCount: 1, modifiedCount: 1 }; },
-    async countDocuments() { return transcripts.length; }
+    async countDocuments() { return transcripts.length; },
+    find(q = {}) {
+      const docs = transcripts.filter((x) => matches(x, q));
+      return { async toArray() { return docs.map((d) => ({ ...d })); } };
+    }
   };
   const other = { async findOne() { return null; }, async insertOne() { return { insertedId: 'x' }; }, async updateOne() { return { matchedCount: 0, modifiedCount: 0 }; } };
   const labs = []; // graph_lab rows, so a test can read what the lab recorded
@@ -87,14 +91,26 @@ function fakeSessions(closed = [], { failRead = false, transcripts = [], failPos
     rows, writes, transcripts, labs,
     async ensureClient() { return { collection: route }; },
     // As database.js: every live document grouped under the base the way the
-    // close check groups them (^base(_.*)?$); last_part is the highest part the
-    // server mints (<base> or <base>_verbatim_partN).
+    // close check groups them (^base(_.*)?$); last_part is the minted part
+    // whose exchanges end latest (<base> or <base>_verbatim_partN).
     async transcriptPosition(sid) {
       if (failPosition) throw new Error('position down');
       const base = baseOf(sid);
       const live = transcripts.filter((d) => (d.session_id === base || d.session_id.startsWith(`${base}_`)) && !d.superseded_by);
       const minted = live.map((d) => d.session_id).filter((id) => id === base || new RegExp(`^${base}_verbatim_part\\d+$`).test(id));
-      const last_part = minted.length ? minted.reduce((a, b) => (partNo(b) > partNo(a) ? b : a)) : null;
+      const endOf = (id) => {
+        const row = live.find((d) => d.session_id === id);
+        return (row && row.exchanges || []).reduce((m, e) => {
+          const n = Number(e && e.exchange_index);
+          return Number.isInteger(n) && n > m ? n : m;
+        }, -1);
+      };
+      const last_part = minted.length ? minted.reduce((a, b) => {
+        const ea = endOf(a);
+        const eb = endOf(b);
+        if (ea !== eb) return eb > ea ? b : a;
+        return partNo(b) > partNo(a) ? b : a;
+      }) : null;
       return { base, present: live.length > 0, highest: live.reduce((m, d) => Math.max(m, ...(d.exchanges || []).map((e) => Number(e.exchange_index))), 0), last_part };
     }
   };
@@ -553,6 +569,18 @@ testGroup('closed sessions: a retry or an odd id can write nothing (Tester revie
   });
 
   // --- pinned to the last live part --------------------------------------------------
+  test('pinned: a base row that ends later takes the closing exchange, not the earlier part', async () => {
+    const db = closedWorld([
+      { _id: 'p1', session_id: P1, exchange_count: 4, exchanges: [ex(1), ex(2), ex(3), ex(4)] },
+      { _id: 'base', session_id: CLOSED, exchange_count: 1, exchanges: [ex(5)] }
+    ]);
+    const r = await call(db, 'emet_transcript_append', { session_id: P1, ...msg }, minutesAfter(CLOSED_AT, 1));
+    assert.ok(!r.isError && dataOf(r).closing_exchange.accepted, text(r).slice(0, 300));
+    assert.strictEqual(dataOf(r).session_id, CLOSED);
+    assert.strictEqual(dataOf(r).exchange_index, 6);
+    assert.deepStrictEqual(db.transcripts.find((d) => d.session_id === CLOSED).exchanges.map((e) => e.exchange_index), [5, 6]);
+    assert.strictEqual(db.transcripts.find((d) => d._id === 'p1').exchanges.length, 4);
+  });
   test('pinned: a closing exchange sent to the base id or another part id is written into the last live part', async () => {
     for (const sid of [CLOSED, `${CLOSED}_verbatim_part5`]) {
       const db = closedWorld();

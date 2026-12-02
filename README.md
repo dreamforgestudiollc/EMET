@@ -26,7 +26,7 @@ See also: [CHANGELOG](CHANGELOG.md) · [CONTRIBUTING](CONTRIBUTING.md) · [SECUR
 - **Per-client attribution and approvals.** Every write is attributed to the client that made it. A new client is read-limited until it is approved. The approval is recorded.
 - **Error codes and problem reports.** Every error carries a stable `EMET-<AREA>-<NNN>` code. An operational error log keeps 10,000 entries or 90 days, plus daily summaries. The owner-only `emet_error_report` returns the report and an email draft that you send yourself. See [Reporting a problem](#reporting-a-problem).
 - **verify-emet and the feature map.** `npm run verify` runs `scripts/verify-emet.mjs` from a checkout. It starts EMET in a temporary directory on the in-memory test database, with no `.env`, and drives every registered tool. A tool that needs a service a plain install does not have is reported as a gap. A run whose only problems are gaps exits 3. A failed tool exits 1. The map is [docs/features/README.md](docs/features/README.md).
-- **MIT.** Version 0.3.9. EMET is still 0.x: stored document shapes may change before 1.0. Pin a version if you depend on them.
+- **MIT.** Version 0.4.0. EMET is still 0.x: stored document shapes may change before 1.0. Pin a version if you depend on them.
 - **Roadmap.** What is proposed, planned, or a later phase is [docs/ROADMAP.md](docs/ROADMAP.md). An item there is not built unless it says so. Upcoming work is labeled Proposed, Planned, or Later phase. Discussion is in [GitHub issues](https://github.com/dreamforgestudiollc/EMET/issues).
 
 The store has one owner, and other people can join only through the optional Guest
@@ -56,7 +56,7 @@ Node.js 22 or newer. Fill in `MONGODB_URI` and `MONGODB_DB`. `.env` is gitignore
 
 On HTTP, also set `PUBLIC_URL` and a connect passphrase (`EMET_OAUTH_PASSPHRASE`). Connect a client on the connect page with that passphrase only. The connect page is the only place that passphrase is used.
 
-After the server is up, set the admin password at `/owner/admin-password` (this needs the connect passphrase, an owner Authorize token, or an owner session; without one of those the server returns 401 and writes nothing). The chooser, grants, break-glass, and settings ask for the admin password, not the connect passphrase. A bot signs in with an issued key and source tag, never the owner or admin password (`EMET-AUTH-046`). Then say "initialize."
+After the server is up, set the admin password at `/owner/admin-password` (this needs the connect passphrase, an owner Authorize token, an owner session, or `EMET_ADMIN_SETUP_TOKEN`; without one of those the server returns 401 and writes nothing). The chooser, grants, break-glass, and settings ask for the admin password, not the connect passphrase. A bot signs in with an issued key and source tag, never the owner or admin password (`EMET-AUTH-046`). Then say "initialize."
 
 - **Guided setup:** [docs/GUIDED-SETUP.md](docs/GUIDED-SETUP.md): never deployed anything. Your assistant installs, configures, deploys, and verifies. You sign in when asked, set the admin password, and paste the connector URL.
 - **Setup:** [docs/SETUP.md](docs/SETUP.md) — the manual walkthrough: MongoDB, both transports, and the first-run interview.
@@ -80,15 +80,18 @@ server, so your records stay in your MongoDB.
 1. Deploy EMET remotely: [docs/DEPLOY.md](docs/DEPLOY.md). Set `PUBLIC_URL` and a strong
    `EMET_OAUTH_PASSPHRASE`. Check `https://<your-host>/health` returns `{"ok":true,...}`.
    Open the connect page once and confirm it loads. That page is the only place the
-   connect passphrase is entered.
+   connect passphrase is entered. Check `https://<your-host>/ready` returns
+   `{"ok":true,"db":"up"}` when the database is reachable.
 2. Set the admin password at `/owner/admin-password`. Creating it requires the connect
-   passphrase, an owner Authorize token, or an owner session. Without one of those, the
-   server returns 401 and writes nothing. If it is already set, the server returns 409
-   and writes nothing.
+   passphrase, an owner Authorize token, an owner session, or `EMET_ADMIN_SETUP_TOKEN`.
+   Without one of those, the server returns 401 and writes nothing. An unset variable is
+   not that confirmation. If it is already set, the server returns 409 and writes nothing.
 3. Install the **EMET** plugin and set the variable `EMET_URL` to `https://<host>/mcp`.
-4. Connect. The OAuth sign-in opens EMET's connect page; enter the connect passphrase once
-   per device. The chooser, grants, break-glass, and settings ask for the admin password,
-   not that passphrase.
+4. Connect. Follow [Connecting clients](docs/DEPLOY.md#connecting-clients). A person uses
+   OAuth: the sign-in opens EMET's connect page; enter the connect passphrase once per
+   device. A bot that stores headers uses its own sub-key in `Authorization` and its tag in
+   `X-EMET-Source`, and does not type the key into a page. The chooser, grants,
+   break-glass, and settings ask for the admin password, not that passphrase.
 5. Verify: call `emet_status` with `{"probe": true}` (it writes, reads back and removes a row
    from `_emet_verify` only), then save with `save_to_layer` and `recall` it from another client.
 
@@ -108,8 +111,9 @@ connect a single-session chat (a Grok project, or any chat host that takes a rem
 connector and supports its OAuth sign-in), add your deployed server's URL,
 `https://<your-host>/mcp`, as a remote MCP connector there and complete the sign-in with the
 passphrase you set (`EMET_OAUTH_PASSPHRASE`; see
-[Connecting clients](docs/DEPLOY.md#connecting-clients)). A connector that only takes a fixed
-header or key will not work. Then put the instruction block from
+[Connecting clients](docs/DEPLOY.md#connecting-clients)). A connector that stores headers
+uses path B on that page: `Authorization: Bearer` with the bot's `emk_` key, and
+`X-EMET-Source` with that bot's tag. Then put the instruction block from
 [docs/BOOTSTRAP.md](docs/BOOTSTRAP.md) in the project instructions: the chat reaches for that
 memory most reliably, unprompted from the first turn, with the block there, or, as a fallback
 where there is no such field, with it pasted as the first message. The store has one
@@ -268,7 +272,7 @@ and the host may ask again for approvals you had already given. See
 **Register a bot before its first write, and set both lists in one change.** One bot, one tag,
 `<prefix>-<bot>` (for example `bot-reviewer`). When a bot joins the roster, append its tag to
 the end of `EMET_SOURCE_TAGS`, keep every existing tag in order, and add
-`bots/<tag>/HANDOFF.md` to `EMET_RECORD_DOCS` before its first write. Set both in one
+`bots/<tag>/HANDOFF.md` to `EMET_RECORD_DOCS` before its first write (legacy-compat: that listing is the bot-tag switch, not the handoff). The handoff the bot writes is `HANDOFF/<tag>.md`, filled from `templates/TAGHANDOFF.md`. Set both in one
 deployment. Setting either variable redeploys the server; afterwards, check `/health` and
 `emet_status`. A registered tag that is not listed as a bot can still write the main records.
 The hub's tag is registered as a host and is never listed as a bot. That standing rule is
@@ -277,11 +281,12 @@ The hub's tag is registered as a host and is never listed as a bot. That standin
 **Approve a writer yourself, and give each bot its own key.** The owner
 decides a new writer on `/owner/chooser`. An AI does not grant a writer. When `EMET_SUBKEYS=1`,
 each bot that can keep a key file holds its own `emk_` key. The owner approves that key on the
-same page. The bot signs in with that key and its source tag (`door=key` on Authorize). It does
-not use the connect passphrase. See
+same page. The bot's own connector sends that key as `Authorization: Bearer` and the tag as
+`X-EMET-Source`. It does not use the connect passphrase, and a person does not type the key.
+The steps are [docs/DEPLOY.md](docs/DEPLOY.md#connecting-clients) path B. See also
 [docs/SUBKEYS.md](docs/SUBKEYS.md) and [docs/BOTS.md](docs/BOTS.md) §4.
 
-**The admin password opens settings.** Set it at `/owner/admin-password`. Creating it requires the connect passphrase, an owner Authorize token, or an owner session. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. The chooser, grants, and break-glass ask for that admin password. The connect passphrase stays on the connect page. An unset connect passphrase does not mint recovery codes. `read_doc` reports whether the stored body matches its digest. `restore_doc` refuses the revision already in force (`EMET-DOC-089`). A shorter revision under half size needs `condense_approved` and a reason, or a writer approval that names that document (`EMET-DOC-025`, `EMET-DOC-090`). Long revisions use `write_doc_begin`, `write_doc_append`, `write_doc_commit`, and `write_doc_abort`. The first successful transcript append carries the measured machine line, or the words `no local shell MCP` (`EMET-MEM-018`). `emet_session_close` takes `carry_forward` when a later session already advanced HANDOFF or STATE.
+**The admin password opens settings.** Set it at `/owner/admin-password`. Creating it requires the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. The chooser, grants, and break-glass ask for that admin password. The connect passphrase stays on the connect page. An unset connect passphrase does not mint recovery codes. `read_doc` reports whether the stored body matches its digest. `restore_doc` refuses the revision already in force (`EMET-DOC-089`). A shorter revision under half size needs `condense_approved` and a reason, or a writer approval that names that document (`EMET-DOC-025`, `EMET-DOC-090`). Long revisions use `write_doc_begin`, `write_doc_append`, `write_doc_commit`, and `write_doc_abort`. The first successful transcript append carries the measured machine line, or the words `no local shell MCP` (`EMET-MEM-018`). `emet_session_close` takes `carry_forward` when a later session already advanced HANDOFF or STATE.
 
 **Pass `session_handle` on every write in a sub-key session.** `emet_session_open` returns
 `session_handle` once. Later writes in that session pass `session_handle`. A write that names
@@ -565,7 +570,9 @@ store holds the word-for-word conversation. When a layer entry is relevant but t
 transcript holds the depth that was compressed out of it. Summarising at transcript-write time
 collapses the two tiers into one and destroys the second line of inquiry — so the transcript path
 stores exactly what it is given. If a payload will not transmit, split it across parts; do not
-compress it.
+compress it. The close joins those parts by the exchange each one opens at. A hole or an
+overlap is incomplete. An append whose id has no row continues the part whose exchanges
+end latest.
 
 **How tier 1 reaches tier 2 — two links, one precedence rule.**
 

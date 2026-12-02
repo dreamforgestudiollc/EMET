@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
-# Run the EMET Console TLA+ models and the condense model with TLC 1.7.4.
-# Fails on any invariant violation. -workers 1 -deadlock.
+# Run the EMET Console TLA+ models, the condense model, the sub-key
+# session model, and the close-gate model with TLC 1.7.4. Fails on any
+# invariant violation. -workers 1 -deadlock.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
@@ -42,4 +43,6 @@ run EmetConsole.tla EmetConsole-phase1.cfg
 run EmetConsole.tla EmetConsole.cfg
 run EmetConsoleServers.tla EmetConsoleServers.cfg
 run CondenseApproval.tla CondenseApproval.cfg "$ROOT/verification/condense-approval"
-echo "TLC: console configs and the condense model finished with no violation"
+run SubkeySession.tla SubkeySession.cfg "$ROOT/verification/subkey-session"
+run CloseGate.tla CloseGate.cfg "$ROOT/verification/close-gate"
+echo "TLC: console configs, the condense model, the sub-key session model, and the close-gate model finished with no violation"

@@ -247,6 +247,89 @@ async function run() {
     test('a session with no revisions reports none', () => assert.strictEqual(rNaive.revisions, null));
   }
 
+  testGroup('a base row after part 1, ordered by exchange range', () => {});
+  {
+    const base = '2026-12-01_note-disposition';
+    const col = collection([
+      part(base, 5, 5),
+      part(`${base}_verbatim_part1`, 1, 4)
+    ]);
+    const r = await inspectSession(col, base);
+    test('contiguous ranges pass', () => {
+      assert.strictEqual(r.intact, true);
+      assert.deepStrictEqual(r.gaps, []);
+    });
+    test('the parts are ordered by the exchange they open at', () => {
+      assert.deepStrictEqual(r.parts_found, [`${base}_verbatim_part1`, base]);
+    });
+    test('the session total is both parts', () => assert.strictEqual(r.exchanges_stored, 5));
+    test('asking about the part id judges the same set', async () => {
+      const byPart = await inspectSession(col, `${base}_verbatim_part1`);
+      assert.strictEqual(byPart.intact, true);
+      assert.deepStrictEqual(byPart.gaps, []);
+    });
+  }
+
+  testGroup('a real gap still fails when the base row opens too late', () => {});
+  {
+    const base = '2026-12-01_note-disposition';
+    const col = collection([
+      part(`${base}_verbatim_part1`, 1, 4),
+      part(base, 6, 6)
+    ]);
+    const r = await inspectSession(col, base);
+    test('the set does not verify', () => assert.strictEqual(r.intact, false));
+    test('the missing exchange is named', () => assert.ok(r.gaps[0].includes('exchanges 5-5'), r.gaps.join(' | ')));
+    test('the message is a gap, not an overlap', () => assert.ok(!r.gaps.join(' ').includes('overlaps'), r.gaps.join(' | ')));
+  }
+
+  testGroup('a real overlap still fails when the base row opens too early', () => {});
+  {
+    const base = '2026-12-01_note-disposition';
+    const col = collection([
+      part(`${base}_verbatim_part1`, 1, 4),
+      part(base, 4, 5)
+    ]);
+    const r = await inspectSession(col, base);
+    test('the set does not verify', () => assert.strictEqual(r.intact, false));
+    test('the message is an overlap', () => assert.ok(r.gaps[0].includes('overlaps'), r.gaps.join(' | ')));
+  }
+
+  testGroup('transcript part statechart', () => {});
+  {
+    const { transcriptPartsOutcome, TRANSCRIPT_PARTS_MERMAID } = await import('../src/transcript-parts-statechart.js');
+    const base = '2026-12-01_note-disposition';
+    test('the picture agrees with the close check', async () => {
+      const cases = [
+        { rows: [{ open: 1, end: 4, part: 1 }, { open: 5, end: 5, part: 0 }], verdict: 'intact' },
+        { rows: [{ open: 1, end: 4, part: 1 }, { open: 6, end: 6, part: 0 }], verdict: 'gap' },
+        { rows: [{ open: 1, end: 4, part: 1 }, { open: 4, end: 5, part: 0 }], verdict: 'overlap' },
+        { rows: [{ open: 1, end: 5, part: 1 }, { open: 6, end: 11, part: 2 }], verdict: 'intact' }
+      ];
+      for (const c of cases) {
+        assert.strictEqual(transcriptPartsOutcome(c.rows), c.verdict, JSON.stringify(c.rows));
+        const docs = c.rows.map((row) => part(row.part === 0 ? base : `${base}_verbatim_part${row.part}`, row.open, row.end));
+        const judged = await inspectSession(collection(docs), base);
+        const seen = judged.intact ? 'intact' : (judged.gaps.join(' ').includes('overlaps') ? 'overlap' : 'gap');
+        assert.strictEqual(seen, c.verdict, judged.gaps && judged.gaps.join(' | '));
+      }
+    });
+    test('the page and the doc draw the same chart', async () => {
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      const { fileURLToPath } = await import('node:url');
+      const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+      const doc = fs.readFileSync(path.join(root, 'docs', 'transcript-parts-statechart.md'), 'utf8');
+      const fenced = /```mermaid\n([\s\S]*?)\n```/.exec(doc);
+      assert.ok(fenced);
+      assert.strictEqual(fenced[1], TRANSCRIPT_PARTS_MERMAID);
+      const { statechartBody } = await import('../src/access-statechart.js');
+      const html = statechartBody();
+      assert.match(html, /Transcript parts/);
+      assert.match(html, /openings join/);
+    });
+  }
+
 
   await summary('Session Close Test Summary');
 }

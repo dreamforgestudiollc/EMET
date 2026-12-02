@@ -342,6 +342,41 @@ export function loadShipped(template_id, { dir = SHIPPED_TEMPLATES_DIR, cache = 
 /** Test seam: forget what was read from disk. */
 export function clearShippedCache() { shippedCache.clear(); }
 
+/** A register that has no template-control line. INDEX states its status this way. */
+const STATUS_LINE_RE = /^\*\*Status:\*\*[ \t]*(.*)$/m;
+
+/**
+ * Shipped templates whose own control line is IN FORCE.
+ * A file with no control line is included only when its status line is IN FORCE.
+ * DRAFT is read first, so a line that says "DRAFT, not in force" stays out.
+ * The list is the directory, not a hand-kept subset.
+ */
+export function inForceShippedTemplateIds({ dir = SHIPPED_TEMPLATES_DIR } = {}) {
+  const names = fs.readdirSync(dir).filter((name) => /^[A-Z]+\.md$/.test(name)).sort();
+  const ids = [];
+  for (const name of names) {
+    const id = `templates/${name}`;
+    const text = fs.readFileSync(path.join(dir, name), 'utf8');
+    const parsed = parseTemplate(text, { doc_id: id, source: 'shipped' });
+    if (parsed.status === STATUS.IN_FORCE) {
+      ids.push(id);
+      continue;
+    }
+    if (parsed.status == null) {
+      const line = (STATUS_LINE_RE.exec(text) || [])[1] || '';
+      if (normaliseStatus(line) === STATUS.IN_FORCE) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/** Exact bytes of a shipped template. The store copy has to match these. */
+export function shippedTemplateBytes(template_id, { dir = SHIPPED_TEMPLATES_DIR } = {}) {
+  const name = path.basename(String(template_id || ''));
+  if (!/^templates\/[A-Z]+\.md$/.test(String(template_id || '')) || name !== path.basename(name)) return '';
+  return fs.readFileSync(path.join(dir, name), 'utf8');
+}
+
 // ============================================
 // THE CHECKS (STANDARD 9)
 // ============================================
@@ -956,7 +991,7 @@ export default {
   SHIPPED_TEMPLATES_DIR, STATUS, VERDICT, MIN_ACCEPTANCE_REASON,
   parseSections, parseTemplate, countPlaceholders,
   baseMap, extraMappings, templateFor, isGovernedByShippedCopy,
-  loadShipped, clearShippedCache, checkRecord, validateDocument,
+  loadShipped, clearShippedCache, inForceShippedTemplateIds, shippedTemplateBytes, checkRecord, validateDocument,
   buildAcceptance, isOpenNonconformance, isAcceptedNonconformance,
   SESSION_DISPOSITION_TEMPLATE, SESSION_DISPOSITION_PREFIX, SESSION_DISPOSITIONS,
   dispositionResolvesOverdue, parseDispositionRows, checkDispositionRecord

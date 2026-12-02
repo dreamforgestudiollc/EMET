@@ -23,7 +23,8 @@
  *   turn_skipped    a write or append declares exchange n while n-1 is not appended
  *   handoff_early   HANDOFF.md written before the board, the episodic record
  *                   and the transcript exist for this session; for a bot tag's
- *                   own bots/<tag>/HANDOFF.md, before the episodic record and
+ *                   own HANDOFF/<tag>.md (legacy-compat: bots/<tag>/HANDOFF.md
+ *                   only while that is the copy), before the episodic record and
  *                   the transcript (no board; C1, 2026-10-01)
  *   no_session      a write names no session at all (2026-10-03): open
  *                   one with emet_session_open, or pass the session_id
@@ -74,27 +75,57 @@ export const BOARD_DOC = 'STATE.md';
 /**
  * Per-bot close records (C1, 2026-10-01; review note "C1: per-bot close
  * records", the owner's decisions 1-7). The rule, stated once: a session written
- * under a bot's source tag closes against that bot's own records
- * (bots/<tag>/HANDOFF.md); only that tag's own revisions in the session window
- * count; a bot tag never writes or cites the main HANDOFF.md or STATE.md.
+ * under a bot's source tag closes against that bot's own handoff. The
+ * handoff is HANDOFF/<tag>.md. legacy-compat: bots/<tag>/HANDOFF.md is that handoff only
+ * while it is the copy in the store and the current id is not. A bot tag
+ * never writes or cites the main HANDOFF.md or STATE.md.
  *
  * A tag T is a BOT TAG when bots/T/HANDOFF.md is listed in EMET_RECORD_DOCS,
  * the list that already marks ids as supersede-only records (tools.js
- * recordDocIds). No new setting: the owner adds one id per bot, and removing it
+ * recordDocIds). That list entry is the switch. It is not the handoff the
+ * close cites. No new setting: the owner adds one id per bot, and removing it
  * puts that tag back on the host rules. Bot records are named by the source
- * tag itself (decision 1), so no tag-to-name mapping exists. These are pure
- * reads of settings - no database - so the graph can key its bot-handoff gate
- * on a write's `source` without an extra read (review note section 5).
+ * tag itself (decision 1), so no tag-to-name mapping exists. The switch is a
+ * pure read of settings - no database - so the graph can key its bot-handoff
+ * gate on a write's `source` without an extra read (review note section 5).
  */
 export function botRecordDir(tag) { return `bots/${tag}/`; }
-export function botHandoffDoc(tag) { return `bots/${tag}/HANDOFF.md`; }
+/** The EMET_RECORD_DOCS id that makes a tag a bot. */
+export function botRecordDoc(tag) { return `bots/${tag}/HANDOFF.md`; }
+/** The handoff a tag writes now. */
+export function tagHandoffDoc(tag) { return `HANDOFF/${tag}.md`; }
 
-/** Whether `tag` is a bot tag: bots/<tag>/HANDOFF.md is in EMET_RECORD_DOCS. */
+/**
+ * The handoff a bot close cites. HANDOFF/<tag>.md when that document is in
+ * the store, or when neither copy is. legacy-compat: bots/<tag>/HANDOFF.md only when it is
+ * in the store and the current id is not. A retired row is not the copy.
+ * With no store, the current id is returned.
+ */
+export async function botHandoffDoc(tag, db) {
+  const name = typeof tag === 'string' ? tag.trim() : '';
+  if (!name || name.includes('/')) return null;
+  const current = tagHandoffDoc(name);
+  const legacy = botRecordDoc(name);
+  if (!db || typeof db.collection !== 'function') return current;
+  const live = async (id) => {
+    try {
+      const row = await db.collection('documents').findOne({ doc_id: id }, { projection: { retired: 1 } });
+      return !!(row && row.retired !== true);
+    } catch {
+      return false;
+    }
+  };
+  if (await live(current)) return current;
+  if (await live(legacy)) return legacy;
+  return current;
+}
+
+/** Whether `tag` is a bot tag. legacy-compat: bots/<tag>/HANDOFF.md in EMET_RECORD_DOCS is the switch, not the handoff. */
 export function isBotTag(tag) {
   if (typeof tag !== 'string' || !tag.trim() || tag.includes('/')) return false;
   // The same comma list tools.js recordDocIds() reads.
   const listed = String(setting('RECORD_DOCS', '') || '').split(',').map((s) => s.trim()).filter(Boolean);
-  return listed.includes(botHandoffDoc(tag.trim()));
+  return listed.includes(botRecordDoc(tag.trim()));
 }
 
 /** The hub's main records: the handoff and board ids session.js uses (EMET_HANDOFF_DOC / EMET_STATE_DOC). */
@@ -182,11 +213,12 @@ export async function refuseForeignSessionTag(tool, args = {}) {
 /** write_doc, and the staged begin/commit that land a handoff through that door. Append and abort do not. */
 const HANDOFF_STAGE_TOOLS = new Set(['write_doc', 'write_doc_begin', 'write_doc_commit']);
 
-/** Whether this call writes a bot's own handoff under that bot's tag: write_doc (or staged begin/commit) of bots/<source>/HANDOFF.md by a bot tag. */
+/** Whether this call writes a bot's own handoff: the current id, or the bots/ copy, by a bot tag. */
 export function isBotHandoffWrite(tool, args = {}) {
   if (!HANDOFF_STAGE_TOOLS.has(tool)) return false;
   const tag = writeSourceOf(args);
-  return !!tag && isBotTag(tag) && args.doc_id === botHandoffDoc(tag);
+  if (!tag || !isBotTag(tag)) return false;
+  return args.doc_id === tagHandoffDoc(tag) || args.doc_id === botRecordDoc(tag);
 }
 
 function tagHandoffsOn() {
@@ -426,7 +458,20 @@ export function recordStep(tool, args = {}, data = {}, now = new Date()) {
   if (tool === 'save_to_layer' && args.layer === 'episodic') return { episodic: true, episodic_id: data && data.id };
   if ((tool === 'write_doc' || tool === 'patch_doc' || tool === 'restore_doc') && args.doc_id === BOARD_DOC) return { board: true, board_version: data && data.version };
   if ((tool === 'write_doc' || tool === 'write_doc_commit') && (args.doc_id === HANDOFF_DOC || isBotHandoffWrite(tool, args) || isTagHandoffWrite(tool, args))) return { handoff: true, handoff_version: data && data.version };
-  if (tool === 'emet_session_close' && data && data.state === 'complete') return { closed: true, closed_at: now };
+  if (tool === 'emet_session_close' && data && data.state === 'complete') {
+    // A carry-forward close records how it closed and what it cited.
+    const via = data.carry_forward && data.carry_forward.closed === true ? {
+      closed_via: 'carry_forward',
+      carry_forward: {
+        disposition_doc: data.carry_forward.disposition_doc,
+        disposition_version: data.carry_forward.disposition_version,
+        disposition: data.carry_forward.disposition,
+        authority: data.carry_forward.authority,
+        citations: data.carry_forward.citations
+      }
+    } : {};
+    return { closed: true, closed_at: now, ...via };
+  }
   return null;
 }
 
@@ -717,9 +762,9 @@ export async function closedSessionGuard(tool, args = {}, dbManager, now = new D
   }
   if (d === 'grace') {
     const index = highest + 1;
-    // Pinned to the session's last live part (2026-10-01, Tester's nit 3), never
-    // the part or base id the caller named. If that part is full, the append
-    // rolls to the next part number exactly as a live append does.
+    // Pinned to the live part whose exchanges end latest (2026-10-01, Tester's
+    // nit 3), never the part or base id the caller named. If that part is
+    // full, the append rolls to the next part number exactly as a live append does.
     let part = typeof pos.last_part === 'string' && pos.last_part ? pos.last_part : null;
     if (!part && highest === 0) part = `${base}_verbatim_part1`;
     if (!part || !isMintedPartOf(part, base)) {
@@ -1093,4 +1138,4 @@ export async function graphAfter(tool, args, data, dbManager, logger = null, now
   }
 }
 
-export default { GRAPH_MODES, graphMode, ID_ECHO_MAX, echoId, pageRanges, PAGE_LIST_MAX, unknownLoadIdDecision, GRAPH_WRITE_TOOLS, STARTUP_PAGES_TOOL, noLoadIdDecision, startupPagesDecision, startupPagesGate, recordLatePages, botRecordDir, botHandoffDoc, isBotTag, mainRecordIds, writeSourceOf, isBotHandoffWrite, isTagHandoffWrite, sessionTagFrom, refuseForeignSessionTag, baseOf, candidateBases, groupedUnder, isMintedPartOf, sessionOf, normalizeExchangeNumber, declaredExchange, CLOSED_NEXT, nextStep, evaluate, recordStep, graphBefore, graphBlock, graphAfter, sessionStatus, isSessionClosed, retainSessionClose, DEFAULT_CLOSE_GRACE_MINUTES, MAX_CLOSE_GRACE_MINUTES, closeGraceSetting, closeGraceMinutes, graceDecision, markCloseGrace, TRANSCRIPT_WRITE_TOOLS, closedSessionGuard, LAB_SUFFIX, labRow, labRecord, labSummary };
+export default { GRAPH_MODES, graphMode, ID_ECHO_MAX, echoId, pageRanges, PAGE_LIST_MAX, unknownLoadIdDecision, GRAPH_WRITE_TOOLS, STARTUP_PAGES_TOOL, noLoadIdDecision, startupPagesDecision, startupPagesGate, recordLatePages, botRecordDir, botRecordDoc, tagHandoffDoc, botHandoffDoc, isBotTag, mainRecordIds, writeSourceOf, isBotHandoffWrite, isTagHandoffWrite, sessionTagFrom, refuseForeignSessionTag, baseOf, candidateBases, groupedUnder, isMintedPartOf, sessionOf, normalizeExchangeNumber, declaredExchange, CLOSED_NEXT, nextStep, evaluate, recordStep, graphBefore, graphBlock, graphAfter, sessionStatus, isSessionClosed, retainSessionClose, DEFAULT_CLOSE_GRACE_MINUTES, MAX_CLOSE_GRACE_MINUTES, closeGraceSetting, closeGraceMinutes, graceDecision, markCloseGrace, TRANSCRIPT_WRITE_TOOLS, closedSessionGuard, LAB_SUFFIX, labRow, labRecord, labSummary };

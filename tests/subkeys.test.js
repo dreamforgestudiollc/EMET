@@ -1489,6 +1489,266 @@ testGroup('sub-key store races (in-memory Mongo client)', () => {
   }));
 });
 
+testGroup('owner carry-forward of a live sub-key session needs no handle', () => {
+  const LATER = new Date('2026-10-16T15:00:00.000Z');
+  const MARKER = 'verbatim-kept-for-owner-close';
+
+  function dispositionText(sessionId) {
+    return [
+      '## §1 DISPOSITION',
+      '| session_id | opened_at | last_saved_at | disposition | reason | evidence | carried_forward_to | inserted_id |',
+      '|---|---|---|---|---|---|---|---|',
+      `| ${sessionId} | 2026-10-15T16:00:00.000Z | 2026-10-15T16:10:00.000Z | CARRIED_FORWARD | Checkpoint overdue. A later close cannot match receipts. | overdue inventory. | records/later-continuity.md | None — this row dispositions the session, not one transcript document. |`
+    ].join('\n');
+  }
+
+  function citations(extra = {}) {
+    return {
+      disposition_doc: 'records/2026-10-16-overdue.md',
+      disposition_version: 1,
+      citations: [
+        { doc_id: 'HANDOFF.md', version: 4 },
+        { doc_id: 'STATE.md', version: 6 }
+      ],
+      ...extra
+    };
+  }
+
+  function seedGraph(store, id, { channel = 'cowork-cloud', openedBy = null } = {}) {
+    store.collection('emet_sessions').docs.push({
+      _id: id, opened: true, closed: false, opened_at: NOW, ...(openedBy ? { opened_by: openedBy } : {})
+    });
+    store.collection('transcripts').docs.push({
+      session_id: id,
+      channel,
+      exchange_count: 1,
+      exchanges: [{
+        exchange_index: 1,
+        user_message: 'keep this',
+        assistant_message: MARKER,
+        timestamp: NOW,
+        source: channel
+      }]
+    });
+    store.collection('documents').docs.push(
+      {
+        doc_id: 'STATE.md', version: 6, updated_at: LATER, updated_by: channel,
+        session_id: '2026-10-16_later', size: 10, content: 'board'
+      },
+      {
+        doc_id: 'HANDOFF.md', version: 4, updated_at: new Date(LATER.getTime() + 60000), updated_by: channel,
+        session_id: '2026-10-16_later', size: 10, content: 'handoff'
+      },
+      {
+        doc_id: 'records/2026-10-16-overdue.md',
+        version: 1,
+        updated_at: LATER,
+        retired: false,
+        content: dispositionText(id),
+        conformance: { verdict: 'conforms', template: 'templates/SESSIONDISPOSITION.md' }
+      }
+    );
+  }
+
+  function dataOf(result) {
+    return JSON.parse(result.content[0].text).data;
+  }
+
+  test('the owner closes a live session without a handle, and others stay refused', async () => withEnv(ON, async () => {
+    const { att, sk } = await fresh();
+    const store = makeStore();
+    const deps = memDeps();
+    const c = { db: store, prefix: 'emet_', ownerId: 'patron', deps, registry: REG, now: NOW };
+    const { approvalsDeps } = await import('../src/tools.js');
+    approvalsDeps.subkeys = deps.subkeys;
+    try {
+      await withStore(store, async () => {
+        const { claimed } = await issue(deps, sk);
+        const { base } = await openKey(att, sk, c, deps, claimed);
+        seedGraph(store, base);
+        const owner = ownerHost({ scopes: ['emet'], door: 'owner' });
+        const spec = citations();
+        await assert.rejects(
+          () => att.preflight(c, ownerHost({ scopes: ['emet'], door: 'owner' }), { session_id: base }, 'write_doc'),
+          /session_handle/
+        );
+        await assert.rejects(
+          () => att.preflight(c, ownerHost({ scopes: ['emet'], door: 'owner' }), { session_id: base }, 'emet_transcript_append'),
+          /session_handle/
+        );
+        const guest = {
+          personId: 'guest', ownerId: 'patron', clientId: 'guest-1', transport: 'http',
+          authenticated: true, sourceTag: 'cowork-cloud', sourceBasis: 'login', door: 'guest', scopes: ['emet.write']
+        };
+        await assert.rejects(
+          () => att.preflight(c, guest, { session_id: base, carry_forward: spec }, 'emet_session_close'),
+          /owner's own login|session_handle/
+        );
+        const declared = ownerHost({
+          sourceBasis: 'declared', declaredTag: 'intake-bot', door: 'member', scopes: ['emet']
+        });
+        for (const actor of [declared, actorFor()]) {
+          await assert.rejects(
+            () => att.preflight(c, actor, { session_id: base, carry_forward: spec }, 'emet_session_close'),
+            /session_handle/
+          );
+        }
+        assert.equal(store.collection('close_attempts').docs.length, 0);
+        assert.equal((await sk.loadSubkeyRecords(deps)).sessions.find((s) => s.session_id === base).state, 'live');
+        await deps.subkeys.mutate((data) => {
+          data.sessions.find((s) => s.session_id === base).state = 'renewal_offered';
+          return true;
+        });
+        const renewal = ownerHost({ scopes: ['emet'], door: 'owner' });
+        await att.preflight(c, renewal, { session_id: base, carry_forward: spec }, 'emet_session_close');
+        assert.notEqual(renewal.subkeySession, true);
+        await deps.subkeys.mutate((data) => {
+          data.sessions.find((s) => s.session_id === base).state = 'live';
+          return true;
+        });
+        const before = JSON.stringify(store.transcripts());
+        const { actorStore } = await import('../src/persons.js');
+        const { dispatchTool } = await import('../src/dispatch.js');
+        const closed = await actorStore.run(owner, async () => {
+          await att.preflight(c, owner, { session_id: base, carry_forward: spec }, 'emet_session_close');
+          assert.notEqual(owner.subkeySession, true);
+          assert.equal(owner.sourceBasis, 'login');
+          return dispatchTool('emet_session_close', { session_id: base, carry_forward: spec }, { dbManager: store, logger: null });
+        });
+        assert.equal(closed.isError, undefined, JSON.stringify(closed).slice(0, 600));
+        const data = dataOf(closed);
+        assert.equal(data.state, 'complete', JSON.stringify(data.missing));
+        assert.equal(data.carry_forward.authority, 'owner');
+        assert.equal(data.carry_forward.transcripts_deleted, false);
+        assert.equal(store.row(base).closed, true);
+        assert.equal(store.row(base).closed_via, 'carry_forward');
+        assert.equal(JSON.stringify(store.transcripts()), before);
+        assert.equal(store.transcripts().some((doc) => doc.exchanges.some((ex) => ex.assistant_message === MARKER)), true);
+        assert.equal(store.collection('close_attempts').docs.length, 0);
+        const snap = await sk.loadSubkeyRecords(deps);
+        const slot = snap.sessions.find((s) => s.session_id === base);
+        assert.equal(slot.state, 'closed');
+        assert.equal(slot.deleted, false);
+        assert.equal(snap.keys[slot.key_id].live_session_id, null);
+      });
+    } finally {
+      delete approvalsDeps.subkeys;
+    }
+  }));
+
+  test('the owner still closes a stranded session without a handle', async () => withEnv(ON, async () => {
+    const { att, sk } = await fresh();
+    const store = makeStore();
+    const deps = memDeps();
+    const c = { db: store, prefix: 'emet_', ownerId: 'patron', deps, registry: REG, now: NOW };
+    const { approvalsDeps } = await import('../src/tools.js');
+    approvalsDeps.subkeys = deps.subkeys;
+    try {
+      await withStore(store, async () => {
+        const { claimed } = await issue(deps, sk);
+        const { base } = await openKey(att, sk, c, deps, claimed, { slug: 'stranded' });
+        await deps.subkeys.mutate((data) => {
+          const s = data.sessions.find((row) => row.session_id === base);
+          s.state = 'ended';
+          data.keys[claimed.key_id].live_session_id = null;
+          return true;
+        });
+        seedGraph(store, base);
+        const owner = ownerHost({ scopes: ['emet'], door: 'owner' });
+        const spec = citations();
+        const { actorStore } = await import('../src/persons.js');
+        const { dispatchTool } = await import('../src/dispatch.js');
+        const closed = await actorStore.run(owner, async () => {
+          await att.preflight(c, owner, { session_id: base, carry_forward: spec }, 'emet_session_close');
+          return dispatchTool('emet_session_close', { session_id: base, carry_forward: spec }, { dbManager: store, logger: null });
+        });
+        assert.equal(dataOf(closed).state, 'complete', JSON.stringify(closed).slice(0, 500));
+        assert.equal(dataOf(closed).carry_forward.authority, 'owner');
+        assert.equal(store.row(base).closed_via, 'carry_forward');
+        assert.equal((await sk.loadSubkeyRecords(deps)).sessions.find((s) => s.session_id === base).state, 'closed');
+      });
+    } finally {
+      delete approvalsDeps.subkeys;
+    }
+  }));
+
+  test('the key that opened the session can carry it forward, and another key cannot', async () => withEnv(ON, async () => {
+    const { att, sk } = await fresh();
+    const store = makeStore();
+    const deps = memDeps();
+    const c = { db: store, prefix: 'emet_', ownerId: 'patron', deps, registry: REG, now: NOW };
+    const { approvalsDeps } = await import('../src/tools.js');
+    approvalsDeps.subkeys = deps.subkeys;
+    try {
+      await withStore(store, async () => {
+        const { claimed } = await issue(deps, sk, { tag: 'cowork-cloud', bot: actorFor({ clientId: 'cloud', sourceTag: 'cowork-cloud' }) });
+        const other = await issue(deps, sk, { tag: 'bound-host', bot: actorFor({ clientId: 'other', sourceTag: 'bound-host' }) });
+        const openerBot = actorFor({ clientId: 'cloud', sourceTag: 'cowork-cloud' });
+        const { base } = await openKey(att, sk, c, deps, claimed, { slug: 'cloud', bot: openerBot });
+        const openedBy = { person_id: 'key:cowork-cloud', client_id: 'subkey', door: 'key', key_id: claimed.key_id };
+        seedGraph(store, base, { channel: 'cowork-cloud', openedBy });
+        const opener = {
+          transport: 'http', authenticated: true, personId: 'key:cowork-cloud', ownerId: 'patron',
+          clientId: 'subkey', sourceTag: 'cowork-cloud', door: 'key', keyId: claimed.key_id,
+          scopes: ['emet.read', 'emet.write']
+        };
+        const foreign = {
+          transport: 'http', authenticated: true, personId: 'key:bound-host', ownerId: 'patron',
+          clientId: 'subkey', sourceTag: 'bound-host', door: 'key', keyId: other.claimed.key_id,
+          scopes: ['emet.read', 'emet.write']
+        };
+        const spec = citations();
+        const { actorStore } = await import('../src/persons.js');
+        const { dispatchTool } = await import('../src/dispatch.js');
+        await assert.rejects(
+          () => actorStore.run(foreign, () => att.preflight(c, foreign, { session_id: base, carry_forward: spec }, 'emet_session_close')),
+          /may not write|credential that opened|session_handle/
+        );
+        assert.notEqual(store.row(base).closed, true);
+        assert.equal(store.collection('close_attempts').docs.length, 0);
+        const closed = await actorStore.run(opener, async () => {
+          await att.preflight(c, opener, { session_id: base, carry_forward: spec }, 'emet_session_close');
+          assert.equal(opener.door, 'key');
+          assert.equal(opener.subkeySession, undefined);
+          assert.equal(opener.sourceBasis, 'subkey');
+          assert.equal(opener.subkeyId, claimed.key_id);
+          return dispatchTool('emet_session_close', { session_id: base, carry_forward: spec }, { dbManager: store, logger: null });
+        });
+        assert.equal(dataOf(closed).state, 'complete', JSON.stringify(closed).slice(0, 600));
+        assert.equal(dataOf(closed).carry_forward.authority, 'writer');
+        assert.equal(dataOf(closed).carry_forward.transcripts_deleted, false);
+        assert.equal(store.row(base).closed_via, 'carry_forward');
+        assert.equal(store.collection('close_attempts').docs.length, 0);
+        const snap = await sk.loadSubkeyRecords(deps);
+        const slot = snap.sessions.find((s) => s.session_id === base);
+        assert.equal(slot.state, 'closed');
+        assert.equal(slot.deleted, false);
+        assert.equal(snap.keys[claimed.key_id].live_session_id, null);
+        const again = await openKey(att, sk, c, deps, claimed, {
+          slug: 'cloud-next',
+          bot: actorFor({ clientId: 'cloud', sourceTag: 'cowork-cloud' })
+        });
+        assert.match(again.handle, /^emh_/);
+        assert.notEqual(again.base, base);
+        const after = await sk.loadSubkeyRecords(deps);
+        assert.equal(after.sessions.find((s) => s.session_id === base).state, 'closed');
+        assert.equal(after.sessions.filter((s) => s.key_id === claimed.key_id && s.state === 'live').length, 1);
+        assert.equal(after.keys[claimed.key_id].live_session_id, after.sessions.find((s) => s.session_id === again.base).open_id);
+      });
+    } finally {
+      delete approvalsDeps.subkeys;
+    }
+  }));
+
+  test('the handle description names the owner close', async () => withEnv(ON, async () => {
+    const { hostTools } = await import('../src/tools.js');
+    const write = hostTools().find((t) => t.name === 'write_doc');
+    assert.match(write.inputSchema.properties.session_handle.description, /carry_forward/);
+    assert.match(write.inputSchema.properties.session_handle.description, /owner/);
+    assert.match(write.inputSchema.properties.session_handle.description, /no handle/);
+  }));
+});
+
 /** Hold the first n key-collection writes so both callers snapshot before either writes. */
 function holdFirstWrites(col, n) {
   let armed = 0;

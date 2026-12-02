@@ -35,7 +35,8 @@ export const KEY_DOOR_STEPS = Object.freeze([
   'KeyOnly is a sub-key and its source tag, with no passphrase. The same key checks apply. The session writes as that tag. It does not receive owner rights. A bot, a member, and a guest use this consent.',
   'A revoked key, an expired key, a tag that is not registered, a posted tag that is not the tag on the key, and a missing key are refused. Nothing is granted. The message names the tag that failed.',
   'An empty consent grants nothing. The passphrase consent is the one that grants owner rights.',
-  'A granted key consent is bound to that key. One key has one live consent. A later sign-in for the same key replaces the previous consent. Revoke and expiry end it. A write and a refresh after that are refused.'
+  'A granted key consent is bound to that key. One key has one live consent. A later sign-in for the same key replaces the previous consent. Revoke and expiry end it. A write and a refresh after that are refused.',
+  'POST /mcp with Authorization Bearer and a full emk_ key, plus the header X-EMET-Source, is this key-only consent. The header names the tag. The tag must be the tag on the key. The login tag is that tag. The login is not the owner. The owner login tag and the console tag are reserved: a sub-key is not issued for them, and a header login for either tag is refused. There is no authorize page.'
 ]);
 
 export const KEY_DOOR_SIGN_INS = Object.freeze(['passphrase', 'owner_key', 'key_only', 'absent']);

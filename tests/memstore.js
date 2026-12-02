@@ -453,7 +453,20 @@ export function makeStore(opts = {}) {
   const dbObj = {
     collection,
     listCollections() { return { async toArray() { return [...cols.entries()].filter(([, c]) => c.docs.length).map(([n]) => ({ name: n })); } }; },
-    async command() { return { ok: 1 }; }
+    async command() {
+      opts.pingCount = (opts.pingCount || 0) + 1;
+      if (opts.slowPingMs) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, Number(opts.slowPingMs));
+          if (timer.unref) timer.unref();
+        });
+      }
+      if (opts.failPing) {
+        const detail = typeof opts.failPing === 'string' ? opts.failPing : 'mongodb://user:secret@host/db';
+        throw new Error(detail);
+      }
+      return { ok: 1 };
+    }
   };
   const baseOf = (sid) => String(sid).replace(/_verbatim_part\d+$/, '');
   const partNo = (sid) => { const m = /_verbatim_part(\d+)$/.exec(sid); return m ? Number(m[1]) : 0; };
@@ -470,7 +483,19 @@ export function makeStore(opts = {}) {
       const base = opts.base || baseOf(sid);
       const live = collection('transcripts').docs.filter((d) => (d.session_id === base || String(d.session_id).startsWith(`${base}_`)) && !d.superseded_by);
       const minted = live.map((d) => d.session_id).filter((id) => id === base || new RegExp(`^${base}_verbatim_part\\d+$`).test(id));
-      const last_part = minted.length ? minted.reduce((a, b) => (partNo(b) > partNo(a) ? b : a)) : null;
+      const endOf = (id) => {
+        const row = live.find((d) => d.session_id === id);
+        return (row && row.exchanges || []).reduce((m, e) => {
+          const n = Number(e && e.exchange_index);
+          return Number.isInteger(n) && n > m ? n : m;
+        }, -1);
+      };
+      const last_part = minted.length ? minted.reduce((a, b) => {
+        const ea = endOf(a);
+        const eb = endOf(b);
+        if (ea !== eb) return eb > ea ? b : a;
+        return partNo(b) > partNo(a) ? b : a;
+      }) : null;
       const fromDocs = live.reduce((m, d) => Math.max(m, ...(d.exchanges || []).map((e) => Number(e.exchange_index))), 0);
       return { base, present: live.length > 0 || opts.highest > 0, highest: opts.highest != null ? opts.highest : fromDocs, last_part };
     },

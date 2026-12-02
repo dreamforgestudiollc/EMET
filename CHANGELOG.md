@@ -7,7 +7,38 @@ change before 1.0.
 
 ## Unreleased
 
-Nothing is waiting above 0.3.9.
+Nothing is waiting above 0.4.0.
+
+## 0.4.0 - 2026-12-02
+
+Security fixes for HTTP sign-in, a database readiness route, graceful shutdown, and session-close fixes. The version is 0.4.0 because three of those changes alter HTTP sign-in. Stored memory rows are not rewritten. The declared version is 0.4.0. This revision is not published from this change. ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
+
+### Security
+
+- The first admin password fails closed. `POST /owner/admin-password` with no connect passphrase, no owner Authorize token, no owner session, and no `EMET_ADMIN_SETUP_TOKEN` returns 401 and writes nothing. An unset `EMET_OAUTH_PASSPHRASE` is not permission. `EMET_ADMIN_SETUP_TOKEN` is a one-time confirmation for that first save. A value that matches the connect passphrase or `EMET_ADMIN_RECOVERY` is ignored. Once a password exists, that POST returns 409 and leaves the hash in place. The diagram is on `/statechart` and in `docs/admin-password-statechart.md`.
+- `POST /mcp` accepts a sub-key as `Authorization: Bearer` with a full `emk_` key, and the tag as `X-EMET-Source`. A bearer that only starts with `emk_` stays on the OAuth check. The tag must be the tag on the key, and the login is not the owner. An unknown, expired, or revoked key, a missing header, and a mismatched tag are refused. The compare is constant time. The key is not logged, and the secret is not stored. Each bot uses its own key and its own connector. The steps are in `docs/DEPLOY.md` under Connecting clients, path B.
+- The tags `owner` and `emet-console` are reserved. `emet_subkey_request` refuses them. A header login for either tag is refused, even when a key for that tag is already stored. `emet_session_open` refuses a stored key for either tag and opens nothing.
+- A header login is stamped as a sub-key: `door` is `key`, `source_basis` and `approval_state` are `subkey`, and a write stores that key's `key_id`. Owner OAuth login stays `login`.
+- MCP clients that request every advertised scope can finish owner and key-door sign-in. `scopes_supported` is `emet.read` and `emet.write`. `emet.console` is not advertised. A request that sends `emet.console` beside `emet.read` or `emet.write` drops `emet.console` and grants the read and write scopes. A token never carries `emet.console` together with `emet.read` or `emet.write`. The diagram is on `/statechart` and in `docs/authorize-scope-statechart.md`.
+- A console consent mixed with an invite is refused before the invite code is redeemed, so that refusal no longer spends the code.
+
+### Added
+
+- `GET /ready` pings MongoDB. It returns 200 with `"db":"up"`, or 503 when the database is down, when the ping times out, or while the process is draining. `GET /health` stays a static liveness response. `EMET_READY_TIMEOUT_MS` is the ping budget, default 3000. `EMET_READY_REQUIRES_DB=0` is the emergency switch that reports the database check as skipped. The ping is not a write. `emet_status` with `probe: true` stays the write-path check.
+- Graceful shutdown of the HTTP server. The first SIGTERM or SIGINT stops new work, lets in-flight requests finish, closes idle connections, closes MongoDB, and exits 0. The grace deadline closes leftover sockets. A second signal during the wait exits 1. `EMET_SHUTDOWN_GRACE_MS` defaults to 8000. The diagram is in `docs/http-lifecycle-statechart.md`. `docs/DEPLOY.md` lists the host healthcheck settings.
+- A new store's setup writes each IN FORCE shipped template whose id is absent, including `templates/TAGHANDOFF.md` and `templates/SESSIONDISPOSITION.md`. A matching copy is left alone. A different copy is not overwritten.
+
+### Fixed
+
+- A session that wrote no working document can close when HANDOFF and STATE were written by an earlier session and are still the tips. The receipt close says to cite those tips with `carry_forward`, and names one valid field for this caller. The `carried_forward_to` field must contain only the version citations and the sentence that nothing further needs carrying. A citation other than the required tips, a citation of an older version once a newer tip exists, and a session that wrote a working document the tip does not record are refused. A bot cites its own handoff and does not cite the main records (`EMET-DOC-084`). The diagram is on `/statechart` and in `docs/close-gate-statechart.md`.
+- The owner can `carry_forward` a live sub-key session with a current conforming session disposition and no `session_handle`. The key that opened the session can do the same. That close releases the sub-key slot, so the same key can open again. A guest, a declared source, and a different key cannot. An ordinary write still needs the handle. A carry-forward close records `closed_via: carry_forward` and the cited disposition on the session row.
+- A bot `carry_forward` cites that tag's handoff, `HANDOFF/<tag>.md`. legacy-compat: `bots/<tag>/HANDOFF.md` is accepted only while it is the copy in the store and the current id is not. If neither copy is in the store, the close is refused and the refusal names `HANDOFF/<tag>.md`. Listing `bots/<tag>/HANDOFF.md` in `EMET_RECORD_DOCS` still makes the tag a bot. The handoff to fill is `templates/TAGHANDOFF.md`.
+- Transcript parts are joined by the exchange each part opens at. A base-id row that continues `_verbatim_part1` closes. A hole or an overlap still fails. An append whose `session_id` has no row continues the live part whose exchanges end latest, so a base row is not opened beside an existing part. The diagram is on `/statechart` and in `docs/transcript-parts-statechart.md`.
+- First-timer pages, the GitHub Pages site, and `.env.example` name `EMET_ADMIN_SETUP_TOKEN`, `GET /ready`, and the header sign-in for bots. `docs/SUBKEYS.md` says the chooser asks for the admin password. The legacy dash baseline only shrinks, and every remaining baseline line must hash into `tests/fixtures/legacy-dash-line-hashes.json`. `console/railway.json` is removed: Railway config as code is deprecated, and `docs/CONSOLE.md` lists the console service settings instead.
+
+### Upgrade
+
+- No stored-data migration. No new required setting. The new optional settings are `EMET_ADMIN_SETUP_TOKEN`, `EMET_READY_REQUIRES_DB`, `EMET_READY_TIMEOUT_MS`, and `EMET_SHUTDOWN_GRACE_MS`. Point a host healthcheck at `/ready` only after this version is live. An MCP client that cached `scopes_supported` sees `emet.read` and `emet.write`. ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
 
 ## 0.3.9 - 2026-11-27
 

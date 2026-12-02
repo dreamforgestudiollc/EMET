@@ -312,8 +312,16 @@ export async function dispatchTool(name, args, ctx) {
             if (named.mismatch) {
               logger?.warn?.('sub-key session not released: session_id and receipts.transcript_session_id name different sessions');
             } else {
+              const { actorIsOwner } = await import('./attribution.js');
+              const { rawActor } = await import('./persons.js');
+              const actor = rawActor() || currentActor();
+              const keyDoor = actor && actor.door === 'key';
+              const tag = actor && (actor.effectiveTag || actor.subkeyTag || actor.sourceTag);
               await sk.releaseClosedSession(approvalsDeps, named.base, now, {
-                handle: args.session_handle, subkey: args.subkey
+                handle: args.session_handle,
+                subkey: args.subkey,
+                owner: actorIsOwner(actor, actor && actor.ownerId),
+                opener: keyDoor ? { keyId: (actor && (actor.subkeyId || actor.keyId)) || null, tag: typeof tag === 'string' ? tag.trim() : null } : null
               });
             }
           }

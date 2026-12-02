@@ -44,6 +44,7 @@ import { setting } from './env.js';
 import { OWNER_GRAPHIC_PATH } from './owner-session.js';
 import { InvalidGrantError, InvalidScopeError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { scopesNotGranted } from './scopes.js';
+import { authorizeScopeDecision } from './authorize-scope-statechart.js';
 import { CodedError, assignCode } from './error-codes.js';
 import { doorFromIssuedVia, grantIdFromFamily, logGrantId, ISSUED_VIA } from './grants.js';
 import {
@@ -605,12 +606,23 @@ export class MongoOAuthProvider {
    * the passphrase check happens on approve.
    */
   async authorize(client, params, res) {
+    const consentReq = res && res.req;
+    const consentUrl = consentReq && typeof consentReq.originalUrl === 'string' ? consentReq.originalUrl : '';
+    const consentKey = (consentReq && consentReq.query && consentReq.query.door === 'key') || /(?:\?|&)door=key(?:&|$)/.test(consentUrl);
+    const decision = authorizeScopeDecision({
+      scopes: params.scopes || [],
+      invite: false,
+      door: consentKey ? 'key' : 'owner'
+    });
+    // A refused console mix posts the scopes the client sent, so approve
+    // still refuses. Every other consent posts the scopes that will be granted.
+    const formScopes = decision.outcome === 'reject' ? (params.scopes || []) : decision.scopes;
     const fields = {
       client_id: client.client_id,
       redirect_uri: params.redirectUri,
       code_challenge: params.codeChallenge,
       state: params.state || '',
-      scopes: (params.scopes || []).join(' '),
+      scopes: formScopes.join(' '),
       resource: params.resource ? params.resource.href : '',
     };
     const hidden = Object.entries(fields)
@@ -623,12 +635,12 @@ export class MongoOAuthProvider {
     let loopback = false;
     try { const u = new URL(params.redirectUri); redirectHost = u.host; loopback = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname); } catch { /* shown blank */ }
     const clientLabel = client.client_name ? `${escapeHtml(client.client_name)}` : escapeHtml(client.client_id);
-    const scopeList = (params.scopes || []).map((s) => escapeHtml(s)).filter(Boolean);
+    const scopeList = formScopes.map((s) => escapeHtml(s)).filter(Boolean);
     const scopeLine = scopeList.length ? scopeList.join(', ') : '(none requested)';
     const req = res && res.req;
     const original = req && typeof req.originalUrl === 'string' ? req.originalUrl : '';
     const doorKey = (req && req.query && req.query.door === 'key') || /(?:\?|&)door=key(?:&|$)/.test(original);
-    const consoleScope = (params.scopes || []).includes('emet.console');
+    const consoleScope = decision.console === true || decision.outcome === 'reject';
     const keyHref = original
       ? `${original}${original.includes('?') ? '&' : '?'}door=key`
       : '/authorize?door=key';

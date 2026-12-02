@@ -8,7 +8,7 @@ Do not point the console at a second EMET server unless the owner has approved t
 
 1. In the EMET Railway project, add a service from this repo.
 2. Set the service root directory to `console`.
-3. Railway reads `console/railway.json` and builds `console/Dockerfile`.
+3. In the service settings, set the builder to Dockerfile (`console/Dockerfile`), the start command to `node server.mjs`, and the healthcheck path to `/health`. The repository does not carry a `console/railway.json`, because Railway config as code is deprecated and new services cannot opt into it.
 4. The EMET server service stays on the repo root. Its image does not copy `console/` (`.dockerignore`).
 5. Deploy the console service only after the server image that contains `/console/api` is the one running. This document does not deploy either one.
 
