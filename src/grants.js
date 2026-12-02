@@ -25,6 +25,12 @@ export const ISSUED_VIA = Object.freeze({
 });
 
 /**
+ * Login tag stored on an owner passphrase consent that posts no host tag.
+ * A sub-key is never issued for it.
+ */
+export const OWNER_LOGIN_TAG = 'owner';
+
+/**
  * Door of a stored token. Null means the row has no door marker (legacy).
  * Do not guess owner from a missing field: older passphrase tokens omitted it.
  */

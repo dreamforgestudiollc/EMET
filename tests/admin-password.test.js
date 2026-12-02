@@ -309,6 +309,114 @@ try {
       assert.equal(connect.status, 302, connect.text.slice(0, 200));
     });
   });
+
+  await test('an unset connect passphrase does not mint an admin password or recovery codes', async () => {
+    const express = (await import('express')).default;
+    const { mountAdminPassword } = await import('../src/admin-password-page.js');
+    const { MongoOAuthProvider } = await import('../src/oauth-provider.js');
+    async function boot(provider) {
+      const app = express();
+      app.set('trust proxy', 1);
+      mountAdminPassword(app, { db: () => provider._getDb(), provider });
+      const listening = await new Promise((resolve) => {
+        const server = app.listen(0, '127.0.0.1', () => resolve(server));
+      });
+      listening.keepAliveTimeout = 120000;
+      return { server: listening, url: `http://127.0.0.1:${listening.address().port}` };
+    }
+    async function post(url, fields) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(fields).toString()
+      });
+      return { status: res.status, text: await res.text() };
+    }
+    const db = makeStore();
+    const provider = new MongoOAuthProvider(() => db, { passphrase: 'placeholder' });
+    provider.passphrase = '';
+    const closed = await boot(provider);
+    try {
+      const anonymous = await post(`${closed.url}/owner/admin-password`, { password: ADMIN, confirm: ADMIN });
+      assert.equal(anonymous.status, 401, anonymous.text.slice(0, 300));
+      assert.equal(codesFrom(anonymous.text).length, 0);
+      assert.equal(await db.collection(ADMIN_CREDENTIALS_COLLECTION).findOne({ _id: 'admin' }), null);
+      const invented = await post(`${closed.url}/owner/admin-password`, {
+        setup_token: 'not-a-configured-token', password: ADMIN, confirm: ADMIN
+      });
+      assert.equal(invented.status, 401, invented.text.slice(0, 300));
+      assert.equal(await db.collection(ADMIN_CREDENTIALS_COLLECTION).findOne({ _id: 'admin' }), null);
+    } finally {
+      closed.server.close();
+    }
+
+    const freshDb = makeStore();
+    const freshProvider = new MongoOAuthProvider(() => freshDb, { passphrase: 'placeholder' });
+    freshProvider.passphrase = '';
+    await createAdminPassword(freshDb, ADMIN, ADMIN);
+    const row = await freshDb.collection(ADMIN_CREDENTIALS_COLLECTION).findOne({ _id: 'admin' });
+    const setApp = await boot(freshProvider);
+    try {
+      const again = await post(`${setApp.url}/owner/admin-password`, {
+        password: ADMIN_NEXT, confirm: ADMIN_NEXT
+      });
+      assert.equal(again.status, 409, again.text.slice(0, 300));
+      assert.equal(codesFrom(again.text).length, 0);
+      const kept = await freshDb.collection(ADMIN_CREDENTIALS_COLLECTION).findOne({ _id: 'admin' });
+      assert.equal(kept.hash, row.hash);
+      assert.equal(kept.salt, row.salt);
+      assert.equal(await verifyAdminPassword(freshDb, ADMIN), true);
+      assert.equal(await verifyAdminPassword(freshDb, ADMIN_NEXT), false);
+      const rotate = await post(`${setApp.url}/owner/admin-password/rotate`, {
+        current: ADMIN, password: ADMIN_NEXT, confirm: ADMIN_NEXT
+      });
+      assert.equal(rotate.status, 403, rotate.text.slice(0, 300));
+      assert.equal(codesFrom(rotate.text).length, 0);
+      assert.equal(await verifyAdminPassword(freshDb, ADMIN), true);
+    } finally {
+      setApp.server.close();
+    }
+
+    await withEnv({ EMET_ADMIN_SETUP_TOKEN: 'setup-token-value-1' }, async () => {
+      const setupDb = makeStore();
+      const setupProvider = new MongoOAuthProvider(() => setupDb, { passphrase: 'placeholder' });
+      setupProvider.passphrase = '';
+      const setupApp = await boot(setupProvider);
+      try {
+        const missing = await post(`${setupApp.url}/owner/admin-password`, { password: ADMIN, confirm: ADMIN });
+        assert.equal(missing.status, 401, missing.text.slice(0, 300));
+        assert.equal(await setupDb.collection(ADMIN_CREDENTIALS_COLLECTION).findOne({ _id: 'admin' }), null);
+        const saved = await post(`${setupApp.url}/owner/admin-password`, {
+          setup_token: 'setup-token-value-1', password: ADMIN, confirm: ADMIN
+        });
+        assert.equal(saved.status, 200, saved.text.slice(0, 400));
+        assert.equal(codesFrom(saved.text).length, 8);
+        const first = await setupDb.collection(ADMIN_CREDENTIALS_COLLECTION).findOne({ _id: 'admin' });
+        const replay = await post(`${setupApp.url}/owner/admin-password`, {
+          setup_token: 'setup-token-value-1', password: ADMIN_NEXT, confirm: ADMIN_NEXT
+        });
+        assert.equal(replay.status, 409, replay.text.slice(0, 300));
+        assert.equal(codesFrom(replay.text).length, 0);
+        const kept = await setupDb.collection(ADMIN_CREDENTIALS_COLLECTION).findOne({ _id: 'admin' });
+        assert.equal(kept.hash, first.hash);
+        assert.equal(await verifyAdminPassword(setupDb, ADMIN), true);
+        assert.equal(await verifyAdminPassword(setupDb, ADMIN_NEXT), false);
+      } finally {
+        setupApp.server.close();
+      }
+    });
+  });
+
+  await test('the admin password diagram matches the checked chart', async () => {
+    const { ADMIN_PASSWORD_MERMAID } = await import('../src/admin-password-statechart.js');
+    const doc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'admin-password-statechart.md'), 'utf8');
+    const fenced = /```mermaid\n([\s\S]*?)\n```/.exec(doc);
+    assert.ok(fenced);
+    assert.equal(fenced[1], ADMIN_PASSWORD_MERMAID);
+    const { statechartBody } = await import('../src/access-statechart.js');
+    assert.match(statechartBody(), /Admin password/);
+    assert.match(statechartBody(), /Still unset/);
+  });
 } finally {
   server.close();
 }

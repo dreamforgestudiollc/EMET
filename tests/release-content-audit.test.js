@@ -5,6 +5,7 @@
  * sufficient: a first-timer walk and a review still have to happen.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,54 @@ import {
 } from './release-dash-audit.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DASH_HASH_REL = 'tests/fixtures/legacy-dash-line-hashes.json';
+const HEX64 = /^[0-9a-f]{64}$/;
+
+function sha256Line(line) {
+  return createHash('sha256').update(line).digest('hex');
+}
+
+function loadDashLineHashes(root) {
+  const abs = path.join(root, DASH_HASH_REL);
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed.lines !== 'object' || parsed.lines == null || Array.isArray(parsed.lines)) {
+    throw new Error('legacy dash line hashes are missing: expected tests/fixtures/legacy-dash-line-hashes.json with a lines map');
+  }
+  return parsed;
+}
+
+function baselineLineCount(linesMap) {
+  return Object.values(linesMap).reduce((n, lines) => n + (Array.isArray(lines) ? lines.length : 0), 0);
+}
+
+/** Current baseline lines whose SHA-256 is not still available in that file's original hash list. */
+function linesOutsideOriginal(currentLines, originalHashes) {
+  const bags = new Map();
+  for (const [file, hashes] of Object.entries(originalHashes)) {
+    const bag = new Map();
+    if (Array.isArray(hashes)) {
+      for (const hash of hashes) bag.set(hash, (bag.get(hash) || 0) + 1);
+    }
+    bags.set(file, bag);
+  }
+  const outside = [];
+  for (const [file, lines] of Object.entries(currentLines)) {
+    if (!Array.isArray(lines)) continue;
+    const bag = bags.get(file) || new Map();
+    lines.forEach((line, index) => {
+      const digest = sha256Line(line);
+      const left = bag.get(digest) || 0;
+      if (left <= 0) outside.push({ file, index });
+      else bag.set(digest, left - 1);
+    });
+  }
+  return outside;
+}
 
 function read(rel) {
   return fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -51,6 +100,7 @@ const SURFACES = [
   'CHANGELOG.md',
   'RELEASE_NOTES-0.3.8.md',
   'RELEASE_NOTES-0.3.9.md',
+  'RELEASE_NOTES-0.3.10.md',
   'package.json',
   'server.json',
   '.env.example',
@@ -271,6 +321,22 @@ testGroup('published descriptions keep the ISO lead and stay dash-clean where re
     assert.equal(DASH.test(pkg.description), false, 'package.json description contains an em or en dash');
   });
 
+  test('in-repo 0.3.10 release notes name the sign-in fixes and the readiness route', () => {
+    const text = read('RELEASE_NOTES-0.3.10.md');
+    for (const needle of [
+      'ISO 9001 7.5.3 / ISO 13485 4.2.5',
+      'EMET_ADMIN_SETUP_TOKEN',
+      'X-EMET-Source',
+      'scopes_supported',
+      'GET /ready',
+      'EMET_SHUTDOWN_GRACE_MS',
+      'connect passphrase',
+      'admin password',
+    ]) {
+      assert.ok(text.includes(needle), `RELEASE_NOTES-0.3.10.md missing ${needle}`);
+    }
+  });
+
   test('in-repo 0.3.9 release notes name the docs-only revision', () => {
     const text = read('RELEASE_NOTES-0.3.9.md');
     for (const needle of [
@@ -319,8 +385,30 @@ testGroup('new or edited audit prose has no em or en dash', () => {
 
   test('the legacy dash baseline has at most 224 lines and only shrinks', () => {
     const baseline = loadBaseline(ROOT);
-    const count = Object.values(baseline.lines).reduce((n, lines) => n + lines.length, 0);
+    const hashes = loadDashLineHashes(ROOT);
+    const count = baselineLineCount(baseline.lines);
+    const originalCount = baselineLineCount(hashes.lines);
+    assert.equal(originalCount, DASH_BASELINE_CEILING, `original hash list has ${originalCount} lines; the ceiling is ${DASH_BASELINE_CEILING}`);
     assert.ok(count <= DASH_BASELINE_CEILING, `baseline has ${count} lines; the ceiling is ${DASH_BASELINE_CEILING} and the list only shrinks`);
+    for (const [file, list] of Object.entries(hashes.lines)) {
+      assert.ok(Array.isArray(list), `${file} hash list is not an array`);
+      for (const hash of list) assert.equal(HEX64.test(hash), true, `${file} has a hash that is not 64 hex characters`);
+    }
+    assert.deepEqual(linesOutsideOriginal(baseline.lines, hashes.lines), []);
+  });
+
+  test('swapping one baseline line for a new dashed line fails the hash pin', () => {
+    const baseline = loadBaseline(ROOT);
+    const hashes = loadDashLineHashes(ROOT);
+    assert.deepEqual(linesOutsideOriginal(baseline.lines, hashes.lines), []);
+    const file = Object.keys(baseline.lines)[0];
+    const swapped = JSON.parse(JSON.stringify(baseline));
+    const dash = String.fromCharCode(0x2014);
+    swapped.lines[file][0] = `${swapped.lines[file][0]} ${dash} planted swap`;
+    const outside = linesOutsideOriginal(swapped.lines, hashes.lines);
+    assert.equal(outside.length, 1);
+    assert.equal(outside[0].file, file);
+    assert.equal(outside[0].index, 0);
   });
 
   test('a planted em dash in the 0.3.8 release notes fails the check', () => {
@@ -407,19 +495,25 @@ testGroup('new or edited audit prose has no em or en dash', () => {
   });
 });
 
-testGroup('a later private setup token is not documented on public surfaces', () => {
-  test('EMET_ADMIN_SETUP_TOKEN is absent from README, docs, the site, changelog, release notes, and .env.example', () => {
-    assert.deepEqual(setupTokenHitsFrom(loadSurfaceFiles(ROOT)), []);
+testGroup('the first admin password setup token is documented only because this tree reads it', () => {
+  const treeReadsToken = read('src/admin-password.js').includes("setting('ADMIN_SETUP_TOKEN')");
+
+  test('src reads EMET_ADMIN_SETUP_TOKEN, and the first-timer pages name it', () => {
+    assert.equal(treeReadsToken, true);
+    const hits = setupTokenHitsFrom(loadSurfaceFiles(ROOT));
+    for (const rel of ['README.md', 'docs/DEPLOY.md', 'docs/SETUP.md', 'docs/GUIDED-SETUP.md', '.env.example', 'site/index.html', 'CHANGELOG.md', 'RELEASE_NOTES-0.3.10.md']) {
+      assert.ok(hits.includes(rel), `${rel} does not name EMET_ADMIN_SETUP_TOKEN`);
+    }
   });
 
-  test('a plant in README or GUIDED-SETUP fails the setup-token check', () => {
+  test('a plant in README or GUIDED-SETUP is found by the setup-token check', () => {
     const files = loadSurfaceFiles(ROOT);
-    assert.deepEqual(setupTokenHitsFrom(files), []);
     const plant = 'Set EMET_ADMIN_SETUP_TOKEN before first run.\n';
-    const inReadme = setupTokenHitsFrom({ ...files, 'README.md': `${files['README.md']}\n${plant}` });
-    const inGuided = setupTokenHitsFrom({ ...files, 'docs/GUIDED-SETUP.md': `${files['docs/GUIDED-SETUP.md']}\n${plant}` });
-    assert.deepEqual(inReadme, ['README.md']);
-    assert.deepEqual(inGuided, ['docs/GUIDED-SETUP.md']);
+    const bare = { 'README.md': 'no token here\n', 'docs/GUIDED-SETUP.md': 'no token here\n' };
+    assert.deepEqual(setupTokenHitsFrom(bare), []);
+    assert.deepEqual(setupTokenHitsFrom({ ...bare, 'README.md': `${bare['README.md']}${plant}` }), ['README.md']);
+    assert.deepEqual(setupTokenHitsFrom({ ...bare, 'docs/GUIDED-SETUP.md': `${bare['docs/GUIDED-SETUP.md']}${plant}` }), ['docs/GUIDED-SETUP.md']);
+    assert.ok(Object.keys(files).length > 2);
   });
 });
 

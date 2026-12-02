@@ -11,6 +11,9 @@ import { esc, sendHtml, loginForm, clearOwnerCookie } from './owner-session.js';
 import {
   ADMIN_PASSWORD_URL,
   adminPasswordIsSet,
+  adminSetupToken,
+  ownerAuthorizeTokenOk,
+  setupTokenMatches,
   createAdminPassword,
   rotateAdminPassword,
   recoverAdminPassword
@@ -49,15 +52,22 @@ function proofConfigured(provider) {
   return Boolean(provider.passphraseVerifier);
 }
 
-function createForm(needsProof) {
+function createForm(needsProof, needsSetup) {
+  const proofRequired = needsProof && !needsSetup ? 'required' : '';
+  const setupRequired = needsSetup && !needsProof ? 'required' : '';
   const proof = needsProof
-    ? `<label>Connect passphrase <input type="password" name="connect_passphrase" autocomplete="current-password" required></label>
+    ? `<label>Connect passphrase <input type="password" name="connect_passphrase" autocomplete="current-password" ${proofRequired}></label>
 <p>This confirms the owner. It is not saved, and it is not the admin password. An owner Authorize access token in Authorization: Bearer is the same confirmation.</p>`
+    : '';
+  const setup = needsSetup
+    ? `<label>Setup token <input type="password" name="setup_token" autocomplete="off" ${setupRequired}></label>
+<p>This is EMET_ADMIN_SETUP_TOKEN. It confirms the first save only. It is not stored as the admin password. Remove it after this page saves.</p>`
     : '';
   return `<h1>Admin password</h1>
 <p>This password opens settings: the chooser, grants, approvals, and break-glass. The connect passphrase stays on the connect page. The two secrets are separate.</p>
 <form method="post" action="${ADMIN_PASSWORD_URL}">
 ${proof}
+${setup}
 <label>Admin password <input type="password" name="password" autocomplete="new-password" required></label>
 <label>Confirm <input type="password" name="confirm" autocomplete="new-password" required></label>
 <button type="submit">Save admin password</button>
@@ -107,7 +117,7 @@ function problemHtml(reason) {
   if (reason === 'bad_recovery') return '<p>That recovery code does not match. Nothing was changed.</p>';
   if (reason === 'recovery_used') return '<p>That host recovery token was already used. Nothing was changed.</p>';
   if (reason === 'form_expired') return '<p>The form expired. Sign in again. Nothing was changed.</p>';
-  if (reason === 'owner_proof_required') return '<p>Confirm the owner with the connect passphrase or an owner Authorize token. That proof is not the admin password. Nothing was saved.</p>';
+  if (reason === 'owner_proof_required') return '<p>Confirm the owner with the connect passphrase, an owner Authorize token, or EMET_ADMIN_SETUP_TOKEN. An unset variable is not that confirmation. Nothing was saved.</p>';
   if (reason === 'throttled') return '<p>Too many attempts. Try again later.</p>';
   return '<p>Something went wrong. Nothing was saved.</p>';
 }
@@ -173,7 +183,17 @@ export function mountAdminPassword(app, options = {}) {
     else throttle.recordFailure(req.ip);
   }
 
-  async function showCreate(_req, res) {
+  async function loadOwnerProof() {
+    if (!provider || typeof provider.ensureStoredPassphrase !== 'function') return;
+    try { await provider.ensureStoredPassphrase(); }
+    catch { /* a store miss is not proof */ }
+  }
+
+  function setupPresented(body) {
+    return setupTokenMatches(body.setup_token);
+  }
+
+  async function showCreate(req, res) {
     const db = dbOf(options);
     if (!db) {
       res.locals.reason = 'store_unavailable';
@@ -185,28 +205,31 @@ export function mountAdminPassword(app, options = {}) {
       sendHtml(res, 200, alreadySetBody(), 'EMET admin password');
       return;
     }
+    await loadOwnerProof();
+    const needsProof = proofConfigured(provider);
+    const needsSetup = Boolean(adminSetupToken());
+    const ownerSession = Boolean(gate && typeof gate.sessionOf === 'function' && gate.sessionOf(req));
+    if (!needsProof && !needsSetup && !ownerSession) {
+      res.locals.reason = 'owner_proof_required';
+      sendHtml(res, 200, `<h1>Admin password</h1>${problemHtml('owner_proof_required')}`, 'EMET admin password');
+      return;
+    }
     res.locals.reason = 'admin_password_form';
-    sendHtml(res, 200, createForm(true), 'EMET admin password');
+    sendHtml(res, 200, createForm(needsProof, needsSetup), 'EMET admin password');
   }
 
   async function ownerProof(req, body) {
     if (gate && typeof gate.sessionOf === 'function' && gate.sessionOf(req)) return true;
-    // An unset connect passphrase is not proof. No owner session and no
-    // presented secret refuses the create, and no recovery codes are minted.
-    if (!proofConfigured(provider)) return false;
+    await loadOwnerProof();
     const presented = typeof body.connect_passphrase === 'string' ? body.connect_passphrase : '';
-    try {
-      if (presented && provider.checkPassphrase(presented) === true) return true;
-    } catch { /* a failed check is not proof */ }
-    const header = req.headers && (req.headers.authorization || req.headers.Authorization);
-    const bearer = typeof header === 'string' ? /^Bearer\s+(\S+)/i.exec(header) : null;
-    if (!bearer || typeof provider.verifyAccessToken !== 'function') return false;
-    try {
-      const auth = await provider.verifyAccessToken(bearer[1]);
-      return Boolean(auth && auth.extra && auth.extra.door === 'owner');
-    } catch {
-      return false;
+    if (proofConfigured(provider)) {
+      try {
+        if (presented && provider.checkPassphrase(presented) === true) return true;
+      } catch { /* a failed check is not proof */ }
     }
+    const header = req.headers && (req.headers.authorization || req.headers.Authorization);
+    if (await ownerAuthorizeTokenOk(provider, header)) return true;
+    return setupPresented(body);
   }
 
   async function finishCreate(req, res) {

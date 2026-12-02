@@ -502,15 +502,30 @@ export class EmetDatabase {
     const t = await inspectSession(db.collection('transcripts'), sessionId);
     const highest = typeof t.highest_exchange_index === 'number' ? t.highest_exchange_index
       : (typeof t.last_index === 'number' ? t.last_index : 0);
-    // The last live part the server minted for this session (<base> or
-    // <base>_verbatim_partN, highest N), so the closing exchange is written
-    // there and never where a caller pointed (2026-10-01). null when none.
+    // The live part whose exchanges end latest (<base> or
+    // <base>_verbatim_partN), so the closing exchange continues that part
+    // and never the id the caller named (2026-10-01). A higher part number
+    // does not win when an earlier name holds a later exchange. The part
+    // number breaks a tie. null when none.
     const base = t.base_session_id || sessionId;
     const { isMintedPartOf } = await import('./session-graph.js');
     const ids = (Array.isArray(t.parts_found) ? t.parts_found : (t.present && t.session_id ? [t.session_id] : []))
       .filter((id) => isMintedPartOf(id, base));
     const num = (id) => { const m = /_verbatim_part(\d+)$/.exec(id); return m ? Number(m[1]) : 0; };
-    const last_part = ids.length ? ids.reduce((a, b) => (num(b) > num(a) ? b : a)) : null;
+    const endOf = (id) => {
+      if (Array.isArray(t.parts)) {
+        const row = t.parts.find((p) => p && p.session_id === id);
+        if (row && typeof row.last_index === 'number') return row.last_index;
+      }
+      if (t.session_id === id && typeof t.last_index === 'number') return t.last_index;
+      return -1;
+    };
+    const last_part = ids.length ? ids.reduce((a, b) => {
+      const ea = endOf(a);
+      const eb = endOf(b);
+      if (ea !== eb) return eb > ea ? b : a;
+      return num(b) > num(a) ? b : a;
+    }) : null;
     return { base, present: !!t.present, highest: Math.max(0, highest || 0), last_part };
   }
 

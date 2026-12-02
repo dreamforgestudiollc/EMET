@@ -463,7 +463,7 @@ export function mountBreakGlass(app, options = {}) {
       sendHtml(res, 400, '<p>A tag is required for member or guest. Nothing was issued.</p>', 'EMET break-glass');
       return;
     }
-    if (isLegacyBoundHostSpelling(tag)) {
+    if (door !== 'owner' && isLegacyBoundHostSpelling(tag)) {
       res.locals.reason = 'legacy_bound_tag';
       sendHtml(res, 400, '<p>use bound-host (EMET-AUTH-045). Nothing was issued.</p>', 'EMET break-glass');
       return;

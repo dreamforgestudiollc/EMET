@@ -1518,6 +1518,7 @@ export async function setupComplete(answers = {}, logger = null, options = {}) {
       const res = await writeDoc(doc_id, content, tag, null, logger, options.reissue === true ? { setupReissue: true, reason: 'owner reissue' } : { provision: true });
       written.push({ doc_id, version: res.version, sha256: res.sha256, verified: res.verified === true, redacted: res.redacted });
     }
+    const templates = await seedInForceTemplates(conn.db, { logger });
     const { stateDoc } = await import('./session.js');
     const boardNow = await provisionBoardIfMissing(logger);
     if (boardNow) {
@@ -1565,6 +1566,7 @@ export async function setupComplete(answers = {}, logger = null, options = {}) {
       person_id: person.person_id,
       person_role: person.role,
       bot_team_backup: backup,
+      templates,
       subkeys: multi
         ? (subkeys.env_error
           ? { enabled: false, turned_on: false, env_error: subkeys.env_error }
@@ -1627,6 +1629,33 @@ export function provisionBoardText() {
     '## \u00a77 SYSTEM STATE',
     'Provisioned by the server. Verified at setup.'
   ].join('\n') + '\n';
+}
+
+/**
+ * Write each IN FORCE shipped template into the store when that id is absent.
+ * A matching copy is left alone. A different copy is not overwritten: the
+ * shipped file stays the authority, and the id is reported as drifted.
+ * A new store reaches this from setup. An existing store is not touched
+ * unless this function is called on that store.
+ */
+export async function seedInForceTemplates(db, { logger = null } = {}) {
+  const { inForceShippedTemplateIds, shippedTemplateBytes } = await import('./conformance.js');
+  const { writeDoc } = await import('./tools.js');
+  const written = [];
+  const unchanged = [];
+  const drifted = [];
+  for (const id of inForceShippedTemplateIds()) {
+    const shipped = shippedTemplateBytes(id);
+    const existing = await db.collection('documents').findOne({ doc_id: id });
+    if (!existing) {
+      await writeDoc(id, shipped, 'emet-server', null, logger, { provision: true, serverProvision: true });
+      written.push(id);
+      continue;
+    }
+    if (existing.content === shipped) unchanged.push(id);
+    else drifted.push(id);
+  }
+  return { written, unchanged, drifted };
 }
 
 export async function provisionBoardIfMissing(logger = null) {

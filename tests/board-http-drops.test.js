@@ -78,7 +78,8 @@ function installAuth(app) {
     const route = layer.route;
     if (!route || route.path !== '/mcp' || !route.methods.post) continue;
     for (const step of route.stack) {
-      if (Function.prototype.toString.call(step.handle).includes('verifyAccessToken')) {
+      const src = Function.prototype.toString.call(step.handle);
+      if (src.includes('verifyAccessToken') || src.includes('isSubkeyBearer')) {
         step.handle = (req, _res, next) => {
           req.auth = {
             token: 'test',

@@ -13,9 +13,15 @@ scoped user, and Atlas Network Access set to `0.0.0.0/0` — a hosted platform's
 dynamic, so it cannot be allowlisted. Security rests on the scoped user plus the OAuth
 passphrase; both are required.
 
+## Upgrading to 0.3.10
+
+0.3.10 is a security and operations release. No stored-data migration. No new required setting. The first admin password at `/owner/admin-password` now needs the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. A bot can sign in with `Authorization: Bearer` and its full `emk_` key plus `X-EMET-Source`. The tags `owner` and `emet-console` are reserved for sub-keys. `GET /ready` checks MongoDB. Point a host healthcheck at `/ready` only after this version is live. `EMET_READY_REQUIRES_DB`, `EMET_READY_TIMEOUT_MS`, and `EMET_SHUTDOWN_GRACE_MS` are optional.
+
+ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
+
 ## Upgrading to 0.3.9
 
-0.3.9 is a docs and release-checklist revision. First-timer pages and the public site now describe the current 0.3.8 behavior. `docs/RELEASING.md` and `tests/release-content-audit.test.js` are the content-audit checklist and its automated check. Stored memory rows are not rewritten. No new setting is required.
+0.3.9 is a docs and release-checklist revision. First-timer pages and the public site now describe the current behavior. `docs/RELEASING.md` and `tests/release-content-audit.test.js` are the content-audit checklist and its automated check. Stored memory rows are not rewritten. No new setting is required.
 
 ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
 
@@ -140,6 +146,10 @@ Atlas UI for the new privilege: Database Access → Custom Roles → edit the ro
 | `EMET_RECORD_DOCS` | optional | Extra record document ids, comma-separated. |
 | `EMET_TEMPLATE_MAP` | optional | Extra `id=template` pairs for `validate_doc`. An entry that would change a built-in mapping is ignored. |
 | `EMET_READ_DOC_PAGE` | optional | `read_doc` page limit in bytes as the host receives it. Default 18000. |
+| `EMET_SHUTDOWN_GRACE_MS` | optional | Milliseconds the HTTP server waits for in-flight requests after SIGTERM or SIGINT. A finite number is clamped to 1000 through 10000. Anything else stays 8000. Read once before the Mongo connect. The ceiling keeps grace plus the 4 second backstop under the 15 second service drain. Read from `process.env` only. |
+| `EMET_READY_TIMEOUT_MS` | optional | Milliseconds `GET /ready` waits for a Mongo ping. A finite number is clamped to 500 through 8000. Anything else stays 3000. Read per check. Read from `process.env` only. |
+| `EMET_READY_REQUIRES_DB` | emergency | `0` makes `GET /ready` return 200 with `db` skipped and skip the ping, so an emergency deploy can go live while the database is down. Any other value, including unset, requires the ping. Read per request. Read from `process.env` only. |
+| `EMET_ADMIN_SETUP_TOKEN` | optional | One-time token that confirms the first admin password save at `/owner/admin-password`. The connect passphrase, an owner Authorize token, or an owner session is the same confirmation. With none of them, that first save is refused. It is not permission. Remove it after use and restart. |
 | `PORT` | auto | Injected by the platform. |
 | `TRUST_PROXY` | not read | The server trusts exactly one proxy hop (Railway's edge). TRUST_PROXY is not read. The `/mcp` body limit is 256kb. |
 
@@ -229,19 +239,19 @@ close's reply, **when that write succeeds**. A failed write is retried once; if 
 reply says `closed_recorded: false` with a warning (the session is not locked yet; calling the close
 again records it).
 
-**Per-bot close records.** To run a bot in its own session, add `bots/<source tag>/HANDOFF.md` to
+**Per-bot close records.** To run a bot in its own session, add `bots/<source tag>/HANDOFF.md` (legacy-compat: the bot-tag switch, not the handoff to write) to
 `EMET_RECORD_DOCS` (comma list), e.g. `bots/intake-bot/HANDOFF.md`. That one id makes the tag a
-bot tag: its sessions close against `bots/<tag>/HANDOFF.md` with seven receipts and no board, only its
+bot tag: its sessions close against `HANDOFF/<tag>.md` (legacy-compat: `bots/<tag>/HANDOFF.md` only while that is the only copy in the store) with seven receipts and no board, only its
 own revisions count, and `write_doc`, `patch_doc`, `retire_doc`, `rename_doc` and
 `accept_nonconformance` refuse it the main handoff and board.
 `retire_doc` and `rename_doc` are refused to a bot tag for every document, not only the main
 records (retiring and renaming are the owner's and the hub's), and `emet_setup_complete` is refused
 to a bot tag.
 Do not map a bot's handoff to `templates/HANDOFF.md`: that template asks for a board a bot does
-not keep, so every bot close would be marked nonconforming. Bot handoffs have their own form,
-`templates/BOTHANDOFF.md`; while it is DRAFT, leave bot handoffs unmapped, and once it is IN FORCE
-add `bots/<tag>/HANDOFF.md=templates/BOTHANDOFF.md` to `EMET_TEMPLATE_MAP` (it marks conformance and
-never rejects a write). Setting `EMET_RECORD_DOCS` replaces its value: keep every entry already
+not keep, so every bot close would be marked nonconforming. The handoff is `HANDOFF/<tag>.md`,
+filled from `templates/TAGHANDOFF.md`. Map it with `HANDOFF/<tag>.md=templates/TAGHANDOFF.md`
+in `EMET_TEMPLATE_MAP` (it marks conformance and never rejects a write). legacy-compat: `bots/<tag>/HANDOFF.md`
+is accepted only while that document is in the store and `HANDOFF/<tag>.md` is not. Setting `EMET_RECORD_DOCS` replaces its value: keep every entry already
 there and append. Nothing else is set, and no data changes shape. To undo it for one bot, remove
 its id from `EMET_RECORD_DOCS`: that tag goes back to the host rules (it cannot close without the
 main records) and the write refusal lifts. The id must match exactly (no leading `./`, the tag's
@@ -261,7 +271,7 @@ when either fires:
   that writes the main records - the hub's own tag in particular - is in `EMET_SOURCE_TAGS`. With
   `EMET_SOURCE_TAGS` unset nothing changes.
 - *A bot writes only its own folder; registered tags only under `bots/`.* A bot tag (one whose
-  `bots/<tag>/HANDOFF.md` is in `EMET_RECORD_DOCS`) is refused any write under `bots/` outside
+  `bots/<tag>/HANDOFF.md` is in `EMET_RECORD_DOCS`; legacy-compat: that listing is the switch, not the handoff) is refused any write under `bots/` outside
   `bots/<tag>/`: other bots' records and `bots/ROSTER.md` belong to the hub. With `EMET_SOURCE_TAGS`
   set, a write under `bots/` by anything other than a listed bot also needs a registered tag: an
   unregistered or misspelled tag, a write with no `source` (it falls back to `EMET_SOURCE_TAG`), and
@@ -273,9 +283,9 @@ variables in one change. **With `EMET_SOURCE_TAGS` unset, both guards are opt-in
 caller can write the main records and every bot folder, so set the registry on any shared install.
 
 **Legacy `CASCADE_` names.** A setting read through `setting()` also accepts the legacy `CASCADE_` name. The `EMET_` name wins when both are set. The complete list is:
-`EMET_ACTIVE_GEMS`, `EMET_AUDIT_LOG`, `EMET_CHARACTER_DOC`, `EMET_CIMD`, `EMET_CLAIMED_TAG_KILL_DATE`, `EMET_CLOSE_GRACE_MINUTES`, `EMET_CONTINUITY_CURRENCY`, `EMET_CONTINUITY_CURRENCY_BLOCK`, `EMET_COS_TAG`, `EMET_DEEP_LINK_TTL_MINUTES`, `EMET_GAP_BASELINE`, `EMET_HANDOFF_AGING_DAYS`, `EMET_HANDOFF_DOC`, `EMET_HUB_TAG`, `EMET_INSTALL_DOC`, `EMET_INVITES`, `EMET_MEMBER_ACCESS`, `EMET_OAUTH_PASSPHRASE`, `EMET_READ_DOC_PAGE`, `EMET_RECORD_DOCS`, `EMET_RESTORE_TAGS`, `EMET_SIGNING_KEY`, `EMET_SOURCE_TAG`, `EMET_SOURCE_TAGS`, `EMET_STALE_OPEN_HOURS`, `EMET_STATE_DOC`, `EMET_STRICT_LOGIN_TAG`, `EMET_SUBKEY_FAIL_MAX`, `EMET_SUBKEY_FAIL_WINDOW_MS`, `EMET_SUBKEY_GRACE_MINUTES`, `EMET_SUBKEY_HANDLE_GRACE_MINUTES`, `EMET_SUBKEY_PEPPER`, `EMET_SUBKEY_PEPPER_PREV`, `EMET_SUBKEY_PEPPER_PREV_VERSION`, `EMET_SUBKEY_PEPPER_VERSION`, `EMET_SUBKEY_RENEWAL_MINUTES`, `EMET_SUBKEY_SWEEP_MINUTES`, `EMET_SUBKEY_TTL_DAYS`, `EMET_SUBKEYS`, `EMET_TAG_HANDOFFS`, `EMET_TEMPLATE_MAP`, `EMET_TIMEZONE`, `EMET_ADMIN_PEPPER`, `EMET_ADMIN_RECOVERY`, `EMET_HOST_TIME_SKEW_MIN`, `EMET_RELOAD_FRESH_MINUTES`, `EMET_RELOAD_GAP_HOURS`, `EMET_SOURCE_SAVE_CUTOFF`.
+`EMET_ACTIVE_GEMS`, `EMET_AUDIT_LOG`, `EMET_CHARACTER_DOC`, `EMET_CIMD`, `EMET_CLAIMED_TAG_KILL_DATE`, `EMET_CLOSE_GRACE_MINUTES`, `EMET_CONTINUITY_CURRENCY`, `EMET_CONTINUITY_CURRENCY_BLOCK`, `EMET_COS_TAG`, `EMET_DEEP_LINK_TTL_MINUTES`, `EMET_GAP_BASELINE`, `EMET_HANDOFF_AGING_DAYS`, `EMET_HANDOFF_DOC`, `EMET_HUB_TAG`, `EMET_INSTALL_DOC`, `EMET_INVITES`, `EMET_MEMBER_ACCESS`, `EMET_OAUTH_PASSPHRASE`, `EMET_READ_DOC_PAGE`, `EMET_RECORD_DOCS`, `EMET_RESTORE_TAGS`, `EMET_SIGNING_KEY`, `EMET_SOURCE_TAG`, `EMET_SOURCE_TAGS`, `EMET_STALE_OPEN_HOURS`, `EMET_STATE_DOC`, `EMET_STRICT_LOGIN_TAG`, `EMET_SUBKEY_FAIL_MAX`, `EMET_SUBKEY_FAIL_WINDOW_MS`, `EMET_SUBKEY_GRACE_MINUTES`, `EMET_SUBKEY_HANDLE_GRACE_MINUTES`, `EMET_SUBKEY_PEPPER`, `EMET_SUBKEY_PEPPER_PREV`, `EMET_SUBKEY_PEPPER_PREV_VERSION`, `EMET_SUBKEY_PEPPER_VERSION`, `EMET_SUBKEY_RENEWAL_MINUTES`, `EMET_SUBKEY_SWEEP_MINUTES`, `EMET_SUBKEY_TTL_DAYS`, `EMET_SUBKEYS`, `EMET_TAG_HANDOFFS`, `EMET_TEMPLATE_MAP`, `EMET_TIMEZONE`, `EMET_ADMIN_PEPPER`, `EMET_ADMIN_RECOVERY`, `EMET_ADMIN_SETUP_TOKEN`, `EMET_HOST_TIME_SKEW_MIN`, `EMET_RELOAD_FRESH_MINUTES`, `EMET_RELOAD_GAP_HOURS`, `EMET_SOURCE_SAVE_CUTOFF`.
 These read `process.env` directly, so a `CASCADE_` name is ignored. The complete list is:
-`EMET_COLLECTION_PREFIX`, `EMET_CORPORA`, `EMET_CORPUS_COLLECTION`, `EMET_CORPUS_INDEX`, `EMET_CRASH_LOG`, `EMET_DROP_LIST_TIMEOUT_MS`, `EMET_HTTP_LISTEN`, `EMET_INIT_PAGE_BYTES`, `EMET_REPORT_EMAIL`, `EMET_REQUEST_LOG`, `EMET_TEST_CLOCK`, `EMET_UNDER_TEST`, `EMET_VECTOR_INDEX`.
+`EMET_COLLECTION_PREFIX`, `EMET_CORPORA`, `EMET_CORPUS_COLLECTION`, `EMET_CORPUS_INDEX`, `EMET_CRASH_LOG`, `EMET_DROP_LIST_TIMEOUT_MS`, `EMET_HTTP_LISTEN`, `EMET_INIT_PAGE_BYTES`, `EMET_READY_REQUIRES_DB`, `EMET_READY_TIMEOUT_MS`, `EMET_REPORT_EMAIL`, `EMET_REQUEST_LOG`, `EMET_SHUTDOWN_GRACE_MS`, `EMET_TEST_CLOCK`, `EMET_UNDER_TEST`, `EMET_VECTOR_INDEX`.
 (`MONGODB_URI`, `MONGODB_DB`, `PUBLIC_URL`, `PORT`, `HOST`, `LOG_LEVEL`, `LOG_FORMAT` and `DEBUG` have no prefix. `TRUST_PROXY` is not read: the server trusts exactly one proxy hop (Railway's edge).) Use the `EMET_` names.
 
 **The two-pass deploy is not optional.** `PUBLIC_URL` is the OAuth issuer; until it matches
@@ -284,6 +294,36 @@ the real URL, authorization fails in ways that look like a client problem.
 The repository's `Dockerfile` starts the HTTP transport (`node src/http-remote.js`), and Railway
 builds from it — there is no start command to set. (If you deploy without the Dockerfile, the
 start command is `npm run start:http`.)
+
+### Railway healthcheck and graceful shutdown
+
+The repository does not carry a root `railway.json`. Config as Code is deprecated. Existing files keep working for legacy services until 2027-01-01, and new services cannot opt into it. This repo does not ship a file that stops being read on that date. Source: [config as code reference](https://docs.railway.com/reference/config-as-code). Checked 2026-12-02.
+
+The service settings are the source of truth. Set them only after a deployment that serves `GET /ready` is already live. The deployment running before that code does not have `/ready`. A healthcheck pointed at `/ready` would fail that deployment, and it would fail a rollback to it. Deploy this code first, with the healthcheck still unset, confirm `GET /ready`, then set:
+
+- Healthcheck path: `/ready`.
+- Healthcheck timeout: 120 seconds.
+- Restart policy: On failure. Maximum retries: 10.
+- Builder: Dockerfile.
+- `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=15`.
+
+The start command stays unset, so `node` stays process 1 and receives SIGTERM. Replicas, region, overlap, cron, pre-deploy command, and watch patterns stay unset. One server stays one server. The console service is set the same way, in its service settings. See `docs/CONSOLE.md`.
+
+`GET /health` reports that the process is up, including when the database is down.
+
+`GET /ready` reports a Mongo ping. `200` with `"db":"up"` means the ping succeeded. `503` with `"db":"down"` means the ping failed or timed out. `503` with `"db":"draining"` means the process is shutting down. The check is a ping, not a write, so it cannot prove the write path. `emet_status` with `probe: true` stays that check.
+
+`EMET_SHUTDOWN_GRACE_MS` waits for in-flight requests. Default 8000. A finite number is clamped to 1000 through 10000. Anything else stays 8000. Read once before the Mongo connect. The ceiling is 10000 so the longest backstop, 14 seconds, still ends before the 15 second service drain.
+
+`EMET_READY_TIMEOUT_MS` is the ping budget. Default 3000. A finite number is clamped to 500 through 8000. Anything else stays 3000. Read per check.
+
+`EMET_READY_REQUIRES_DB=0` is emergency only. `/ready` then returns 200 with `"db":"skipped"` and does not ping, so a deploy can go live while the database is unreachable. Any other value, including unset, requires the ping. Read per request. Leave it unset in normal operation.
+
+`RAILWAY_DEPLOYMENT_DRAINING_SECONDS` is 15. The process backstop is the default grace, 8 seconds, plus 4 seconds, which is 12 seconds. Railway sends SIGKILL after 15 seconds. The backstop exits before that kill. `tests/http-shutdown.test.js` reads the 15 from this file and checks that it is strictly above 8000 plus the backstop extra.
+
+Rollback. Railway's deployment actions page says a rollback restores the Docker image and the custom variables of the earlier deployment. It does not say whether the healthcheck path in the current service settings is applied to that older image. A deployment built before this change serves `/health` and has no `/ready`. The first rollback after this change is the one to watch: if the platform probes `/ready` on that older image, the probe fails and that rollback does not take traffic. A rollback target built after this change includes `/ready` and is not that case.
+
+Overlap. A deploy already starts the new container before it stops the old one. During that overlap the two processes share the database and both run the in-process sweeps. That overlap exists today. The service settings do not add a replica.
 
 **Would rather have your assistant run all of this?** [GUIDED-SETUP.md](GUIDED-SETUP.md).
 
@@ -311,28 +351,69 @@ fly secrets set MONGODB_URI=... MONGODB_DB=emet PUBLIC_URL=https://<app>.fly.dev
 fly deploy
 ```
 
+`GET /health` still reports that the process is up on Fly. `GET /ready` is optional there. Railway is the host that uses `/ready` as its healthcheck.
+
 ## Smoke test before connecting anything
 
 ```
 curl https://<host>/health
+curl https://<host>/ready
 curl https://<host>/.well-known/oauth-authorization-server
 ```
 
-The first should report ok and a tool count. The second should return OAuth metadata, not a
+The first should report ok and a tool count. `curl https://<host>/ready` returns `"ok": true` when the database ping succeeded. The well-known URL should return OAuth metadata, not a
 404 — if it 404s, `PUBLIC_URL` is wrong.
 
 ## Connecting clients
 
-Before you add a connector, set the admin password at `/owner/admin-password`. Creating it requires the connect passphrase, an owner Authorize token, or an owner session. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. The chooser, grants, break-glass, and settings then ask for that admin password.
+Two ways to connect. A person, a desktop, a phone, or any MCP client that opens a browser uses OAuth. A bot that stores HTTP headers and must not ask a person to type its key uses its own sub-key in a header (path B below). A bot team gives each bot its own path B connection. Do not put one bot's key on another bot's connection.
 
-**Claude (all interfaces, including phone):** Settings → Connectors → Add custom connector →
-URL `https://<host>/mcp` → connect → you are sent to the connect page → enter
+The connector URL is `https://<host>/mcp` on both paths. The `/mcp` suffix is required.
+
+Before you add a connector, set the admin password at `/owner/admin-password`. Creating it requires the connect passphrase, an owner Authorize token, an owner session, or `EMET_ADMIN_SETUP_TOKEN`. Without one of those, the server returns 401 and writes nothing. An unset variable is not that confirmation. If the password is already set, the server returns 409 and writes nothing. The chooser, grants, break-glass, and settings then ask for that admin password. The diagram is `GET /statechart` and [admin-password-statechart.md](admin-password-statechart.md).
+
+`curl https://<host>/.well-known/oauth-authorization-server` returns JSON. `scopes_supported` is `emet.read` and `emet.write`. `emet.console` is not in that list. The console app requests `emet.console` on its own. A client that still sends `emet.console` beside `emet.read` or `emet.write` signs in normally, and `emet.console` is dropped from the grant. A console scope mixed with an invite code is refused.
+
+### Path A. OAuth
+
+**Claude (all interfaces, including phone):** Settings, Connectors, Add custom connector,
+URL `https://<host>/mcp`, connect. You are sent to the connect page. Enter
 `EMET_OAUTH_PASSPHRASE`. Enable it per conversation from the "+" menu.
 
-**Any other MCP client:** point it at `https://<host>/mcp` and complete the OAuth flow.
+**Any other MCP client:** point it at `https://<host>/mcp` and complete the OAuth flow. A client that can complete this browser step and can store a sub-key may instead choose **I have a key** on the connect page, then enter that key and the source tag on the key.
 
 Then verify from that device: `emet_status` with `probe: true`, followed by a `recall` of something
 you saved elsewhere. If the remote host sees what the laptop wrote, the deployment is real.
+
+### Path B. Bot sub-key header
+
+Use this when the connector stores headers and must not open the authorize page. The server accepts the bot's sub-key as the bearer on `POST /mcp`. The login tag is the tag on that key. The login is not the owner. `EMET_SUBKEYS` must be `1`, and `EMET_SUBKEY_PEPPER` must be set, before you request a key. Restart after those variables change. [SUBKEYS.md](SUBKEYS.md) is the turn-on procedure.
+
+Give each bot its own tag and its own key. One tag, one key, one connector. Do not reuse a tag. Do not copy one bot's key into another bot's headers.
+
+1. Register the bot. Append its tag to `EMET_SOURCE_TAGS`. Use a tag of the form `<prefix>-<bot>`, lower case, letters, digits, and hyphens, for example `bot-reviewer`. Append `bots/<tag>/HANDOFF.md` to `EMET_RECORD_DOCS` in the same change (legacy-compat: that listing is the switch, not the handoff to write). The handoff the bot writes is `HANDOFF/<tag>.md`. Redeploy. `GET /health` returns ok. The tag must be in `EMET_SOURCE_TAGS` before the request in the next step. [BOTS.md](BOTS.md) §4 is the roster and the record-doc list.
+2. Connect yourself through OAuth, on a client you control. That owner connection is how you request and claim keys. It is not the bot's connection.
+3. From the owner connection, call `emet_subkey_request` with `{"tag": "<bot-tag>"}`. The result has `key_id` and `nonce`. Keep both until you claim. The nonce is shown once.
+4. In your browser, open `https://<host>/owner/chooser`. Sign in with the admin password. Under **Pending sub-keys**, find that tag. Leave **Client** on **Bot** unless this key is a chat. Click **Approve**. Approve here, in the browser. The connection that requested the key cannot approve it.
+5. From the owner connection, call `emet_subkey_claim` with `{"key_id": "<key_id>", "nonce": "<nonce>"}`. The result field `subkey` is the `emk_` key. It is shown once. Copy it into the bot's connector secret store. Do not write it into an EMET document, a handoff, a chat instruction, or a second bot's config.
+6. Create a connector for this bot only. Set the URL to `https://<host>/mcp`. Set two headers, and do not run the OAuth consent on this connector:
+   - `Authorization`: `Bearer <the emk_ key from subkey>`
+   - `X-EMET-Source`: `<bot-tag>`
+   The source value is the tag you requested, with the same spelling. Header names are case-insensitive. One source value. Do not send a list.
+7. Repeat steps 3 through 6 for the next bot. A new tag, a new request, a new approval, a new claim, and a new connector. `X-EMET-Source` on that connector is that bot's tag, and `Authorization` is that bot's key.
+8. From the bot's connector, call `emet_status`. The result `source_tag` is the bot's tag, `door` is `key`, and `source_basis` and `approval_state` are `subkey`. A later write stores that key's `key_id` and `source_basis: subkey`. The secret is not stored. No session handle is issued for this login. `emet_client_approve` is refused. The bot does not send the `emk_` key as a tool argument. The header is the sign-in. `emet_session_open` on this connection does not take the key again.
+
+A missing `X-EMET-Source`, a tag that is not the tag on the key, an unknown key, a revoked key, an expired key, and a tag that is not in `EMET_SOURCE_TAGS` are refused. Nothing is granted. The refusal does not contain the key. The server compares the key in constant time. The key is not written to the request log. The bearer has to be a full `emk_` key. The owner login tag `owner` and the console tag `emet-console` are reserved. Do not request a sub-key for either tag. A header login for either tag is refused, including a key that is already stored. `emet_session_open` with that key as a tool argument is refused the same way. Nothing is opened.
+
+A key lasts 30 days. To renew, request the same tag again, approve it on the chooser, claim the new key, and replace the `Authorization` value on that bot's connector. Do not change `X-EMET-Source` unless the tag itself changed.
+
+### Existing store: IN FORCE templates
+
+A new store's setup writes each IN FORCE shipped template into `documents` when that id is absent. The bytes are the file that ships with the release. A second setup leaves a matching copy alone. A store copy that already differs is not overwritten. The shipped file stays the authority.
+
+This deploy does not write an existing store. After the release is running, the owner backfills a missing template with `write_doc` of the exact shipped text, including `templates/TAGHANDOFF.md`, `templates/SESSIONDISPOSITION.md`, `templates/INDEX.md`, and any other IN FORCE template the store does not hold. `write_doc` refuses any other text (`EMET-DOC-024`). DRAFT templates are not written by this step. The same fill is `seedInForceTemplates` in an approved upgrade against that store. Do not point that helper at a store you have not chosen.
+
+### Every session
 
 Paste the block from [BOOTSTRAP.md](BOOTSTRAP.md) into the project instructions before the first real session. The server enforces this order. There is no off switch.
 

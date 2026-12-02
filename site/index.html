@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EMET — MCP memory server</title>
-  <meta name="description" content="EMET 0.3.9 is an MCP memory server built for ISO 9001 / ISO 13485 document control: persistent shared memory, verified writes, per-client approvals, and client-side GEM execution. EMET verifies the record, not the computation.">
+  <meta name="description" content="EMET 0.3.10 is an MCP memory server built for ISO 9001 / ISO 13485 document control: persistent shared memory, verified writes, per-client approvals, and client-side GEM execution. EMET verifies the record, not the computation.">
   <link rel="canonical" href="https://dreamforgestudiollc.github.io/EMET/">
   <meta name="robots" content="index, follow">
   <meta name="color-scheme" content="light dark">
@@ -14,7 +14,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="EMET">
   <meta property="og:title" content="EMET — MCP memory server">
-  <meta property="og:description" content="EMET 0.3.9 is an MCP memory server built for ISO 9001 / ISO 13485 document control: persistent shared memory, verified writes, per-client approvals, and client-side GEM execution. EMET verifies the record, not the computation.">
+  <meta property="og:description" content="EMET 0.3.10 is an MCP memory server built for ISO 9001 / ISO 13485 document control: persistent shared memory, verified writes, per-client approvals, and client-side GEM execution. EMET verifies the record, not the computation.">
   <meta property="og:url" content="https://dreamforgestudiollc.github.io/EMET/">
   <meta property="og:image" content="https://dreamforgestudiollc.github.io/EMET/assets/og.jpg">
   <meta property="og:image:width" content="1200">
@@ -25,7 +25,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://dreamforgestudiollc.github.io/EMET/">
   <meta name="twitter:title" content="EMET — MCP memory server">
-  <meta name="twitter:description" content="EMET 0.3.9 is an MCP memory server built for ISO 9001 / ISO 13485 document control: persistent shared memory, verified writes, per-client approvals, and client-side GEM execution. EMET verifies the record, not the computation.">
+  <meta name="twitter:description" content="EMET 0.3.10 is an MCP memory server built for ISO 9001 / ISO 13485 document control: persistent shared memory, verified writes, per-client approvals, and client-side GEM execution. EMET verifies the record, not the computation.">
   <meta name="twitter:image" content="https://dreamforgestudiollc.github.io/EMET/assets/og.jpg">
   <meta name="twitter:image:alt" content="Close view of the EMET sculpture’s face and shoulders, with the Hebrew word אמת on her headband, beside the words EMET, MCP memory server.">
 
@@ -56,11 +56,11 @@
     "@type": "SoftwareSourceCode",
     "name": "EMET",
     "alternateName": "Enduring Memory & Epistemic Tiers",
-    "description": "EMET 0.3.9 is an MCP memory server built for ISO 9001 / ISO 13485 document control: persistent shared memory, verified writes, per-client attribution and approvals, and client-side GEM execution. EMET verifies the record, not the computation.",
+    "description": "EMET 0.3.10 is an MCP memory server built for ISO 9001 / ISO 13485 document control: persistent shared memory, verified writes, per-client attribution and approvals, and client-side GEM execution. EMET verifies the record, not the computation.",
     "url": "https://dreamforgestudiollc.github.io/EMET/",
     "codeRepository": "https://github.com/dreamforgestudiollc/EMET",
     "license": "https://github.com/dreamforgestudiollc/EMET/blob/main/LICENSE",
-    "version": "0.3.9",
+    "version": "0.3.10",
     "programmingLanguage": "JavaScript",
     "runtimePlatform": "Node.js",
     "image": "https://dreamforgestudiollc.github.io/EMET/assets/og.jpg",
@@ -200,7 +200,7 @@
           </div>
           <div>
             <dt>MIT license</dt>
-            <dd>Version 0.3.9. EMET is still 0.x: stored document shapes may change before 1.0. Pin a version if you depend on them. <a href="#project">The project</a>.</dd>
+            <dd>Version 0.3.10. EMET is still 0.x: stored document shapes may change before 1.0. Pin a version if you depend on them. <a href="#project">The project</a>.</dd>
           </div>
         </dl>
 
@@ -288,8 +288,9 @@
         <pre><code>https://&lt;your-host&gt;/mcp
 
 curl https://&lt;host&gt;/health
+curl https://&lt;host&gt;/ready
 curl https://&lt;host&gt;/.well-known/oauth-authorization-server</code></pre>
-        <p class="prose"><code>/health</code> should report ok and a tool count. The well-known URL should return OAuth metadata, not a 404. A 404 means <code>PUBLIC_URL</code> is wrong.</p>
+        <p class="prose"><code>/health</code> should report ok and a tool count. <code>/ready</code> should report <code>"db":"up"</code>. It returns 503 when MongoDB does not answer a ping, or while the server shuts down. The well-known URL should return OAuth metadata, not a 404. A 404 means <code>PUBLIC_URL</code> is wrong.</p>
 
         <h3>Limits</h3>
         <ul class="limits">
@@ -329,7 +330,7 @@ curl https://&lt;host&gt;/.well-known/oauth-authorization-server</code></pre>
       <div class="wrap">
         <h2 id="access-title">Who can join</h2>
         <p class="prose access">The store has one owner, and other people can join only through the optional Guest (read-only) and Member (read and write) access, both off by default.</p>
-        <p class="prose">On HTTP there are two secrets, and they are not interchangeable. The connect passphrase is only for the connect page. The admin password opens <code>/owner/chooser</code>, grants, break-glass, and settings. Set the admin password at <code>/owner/admin-password</code> after the server is up. Creating it requires the connect passphrase, an owner Authorize token, or an owner session. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. An unset connect passphrase is not proof and does not mint recovery codes. A bot, a member, or a guest signs in with an issued key and the source tag on that key. It never uses the owner password or the admin password. A refused key sign-in is <code>EMET-AUTH-046</code>. <code>EMET-AUTH-045</code> stays the refusal for the previous bound-door spelling.</p>
+        <p class="prose">On HTTP there are two secrets, and they are not interchangeable. The connect passphrase is only for the connect page. The admin password opens <code>/owner/chooser</code>, grants, break-glass, and settings. Set the admin password at <code>/owner/admin-password</code> after the server is up. Creating it requires the connect passphrase, an owner Authorize token, an owner session, or the one-time <code>EMET_ADMIN_SETUP_TOKEN</code>. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. An unset connect passphrase is not proof and does not mint recovery codes. A bot, a member, or a guest signs in with an issued key and the source tag on that key. It never uses the owner password or the admin password. A bot that stores headers sends its full <code>emk_</code> key in <code>Authorization: Bearer</code> and its tag in <code>X-EMET-Source</code> on <code>POST /mcp</code>. The tags <code>owner</code> and <code>emet-console</code> are reserved and cannot be key tags. A refused key sign-in is <code>EMET-AUTH-046</code>. <code>EMET-AUTH-045</code> stays the refusal for the previous bound-door spelling.</p>
         <p class="prose">A new client, a bot or a single-instance assistant, is read-limited until it is approved. The approval is recorded. Every write is attributed to the client that made it. A declared source tag does not gain rights beyond the login it is bound to.</p>
 
         <h3>How joining works</h3>
@@ -563,7 +564,7 @@ npm start</code></pre>
         <p class="prose">EMET is still 0.x. Stored document shapes may change before 1.0. Pin a version if you depend on them. Set <code>EMET_SOURCE_TAGS</code> before more than one host or bot writes. With it unset, any caller can write under any tag.</p>
 
         <h3>First run</h3>
-        <p class="prose">On HTTP, finish these steps before the interview. Set <code>PORT</code>, <code>PUBLIC_URL</code>, and <code>EMET_OAUTH_PASSPHRASE</code>, and register each host in <code>EMET_SOURCE_TAGS</code>. Set the admin password at <code>/owner/admin-password</code>. Creating it requires the connect passphrase, an owner Authorize token, or an owner session. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. An unset connect passphrase is not proof and does not mint recovery codes. Connect a client on the connect page with the connect passphrase. The chooser, grants, break-glass, and settings ask for the admin password. A bot, a member, or a guest later signs in with an issued key and the source tag on that key. It never uses the owner password or the admin password. A refused key sign-in is <code>EMET-AUTH-046</code>. <code>EMET-AUTH-045</code> stays the refusal for the previous bound-door spelling. On local stdio, the process is the owner and you can start with the interview.</p>
+        <p class="prose">On HTTP, finish these steps before the interview. Set <code>PORT</code>, <code>PUBLIC_URL</code>, and <code>EMET_OAUTH_PASSPHRASE</code>, and register each host in <code>EMET_SOURCE_TAGS</code>. Set the admin password at <code>/owner/admin-password</code>. Creating it requires the connect passphrase, an owner Authorize token, an owner session, or the one-time <code>EMET_ADMIN_SETUP_TOKEN</code>. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. An unset connect passphrase is not proof and does not mint recovery codes. Connect a client on the connect page with the connect passphrase. The chooser, grants, break-glass, and settings ask for the admin password. A bot, a member, or a guest later signs in with an issued key and the source tag on that key. It never uses the owner password or the admin password. A refused key sign-in is <code>EMET-AUTH-046</code>. <code>EMET-AUTH-045</code> stays the refusal for the previous bound-door spelling. On local stdio, the process is the owner and you can start with the interview.</p>
         <p class="prose">On the first run, say “initialize.” The assistant asks a short interview and records it with <code>emet_setup_complete</code>, which also creates the owner person. After that, the same word opens a session that already knows where things stood. There is no separate setup command to memorize. The branch happens inside the tool.</p>
         <p class="prose">The interview asks eight things, four required and four optional. The assistant asks them one at a time, not as a form.</p>
         <dl class="facts">
@@ -601,7 +602,8 @@ emet_status
 emet_session_open
 save_to_layer</code></pre>
         <p class="prose"><code>emet_status</code> should report <code>initialized: true</code> after the interview, and <code>false</code> before it. With <code>probe: true</code>, every probe check should pass. A read alone cannot show a broken write path. Then save from one device and <code>recall</code> it from another. A semantic or procedural save without a <code>session_id</code>, or a <code>derived_from</code>, is refused by design.</p>
-        <pre><code>curl https://&lt;host&gt;/health</code></pre>
+        <pre><code>curl https://&lt;host&gt;/health
+curl https://&lt;host&gt;/ready</code></pre>
 
         <h3>Reporting a problem</h3>
         <p class="prose">Run <code>emet_error_report</code> as the owner. It returns the report and a <code>mailto:</code> link addressed to <code>dreamforgestudio@mail.grokbot.com</code>. Read the report, open the link, check the email in your own mail app, then send it. To send reports somewhere else, set <code>EMET_REPORT_EMAIL</code>. Set it to an empty string and you get the report with no email.</p>
@@ -826,7 +828,7 @@ EMET_ACTIVE_GEMS=neurendipity,lean-six-sigma</code></pre>
     <section class="block" id="project" aria-labelledby="project-title">
       <div class="wrap">
         <h2 id="project-title">The project</h2>
-        <p class="prose">EMET 0.3.9 is free and open source under the MIT License. No account, key, or payment is required to run it. You run it on infrastructure you control: your host, your MongoDB, your passphrase. The npm package is <code>@dreamforgestudiollc/emet</code>. The command it installs is <code>emet</code>, and <code>bin</code> and <code>main</code> are <code>src/index.js</code>. Node.js 22 or newer.</p>
+        <p class="prose">EMET 0.3.10 is free and open source under the MIT License. No account, key, or payment is required to run it. You run it on infrastructure you control: your host, your MongoDB, your passphrase. The npm package is <code>@dreamforgestudiollc/emet</code>. The command it installs is <code>emet</code>, and <code>bin</code> and <code>main</code> are <code>src/index.js</code>. Node.js 22 or newer.</p>
         <p class="prose">The Official MCP Registry manifest is <code>server.json</code>. Its name is <code>io.github.dreamforgestudiollc/emet</code>, the same value as <code>mcpName</code> in <code>package.json</code>. The package it names is the stdio server. <code>MONGODB_URI</code> is the required secret. This site is the homepage.</p>
         <ul class="project-links">
           <li><a href="https://github.com/dreamforgestudiollc/EMET">Repository</a></li>
@@ -835,6 +837,8 @@ EMET_ACTIVE_GEMS=neurendipity,lean-six-sigma</code></pre>
           <li><a href="https://github.com/dreamforgestudiollc/EMET/blob/main/CHANGELOG.md">Changelog</a></li>
         </ul>
 
+        <h3>What 0.3.10 changed</h3>
+        <p class="prose">EMET 0.3.10 is a security and operations release. The first admin password at <code>/owner/admin-password</code> fails closed: it needs the connect passphrase, an owner Authorize token, an owner session, or the one-time <code>EMET_ADMIN_SETUP_TOKEN</code>, and returns 401 otherwise. A bot can sign in on <code>POST /mcp</code> with its full <code>emk_</code> key in <code>Authorization: Bearer</code> and its tag in <code>X-EMET-Source</code>. The tags <code>owner</code> and <code>emet-console</code> are reserved for sub-keys. <code>scopes_supported</code> is <code>emet.read</code> and <code>emet.write</code>, so a client that asks for every advertised scope can finish sign-in. <code>GET /ready</code> pings MongoDB and returns 503 when it does not answer. SIGTERM lets in-flight requests finish, then exits. A session that wrote no working document can close by citing the HANDOFF and STATE tips with <code>carry_forward</code>. Stored memory rows are not rewritten. No new setting is required. ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.</p>
         <h3>What 0.3.9 changed</h3>
         <p class="prose">EMET 0.3.9 is a docs and release-checklist revision. First-timer pages, the GitHub Pages site, and the in-repo release notes now describe the current behavior, including the admin password versus the connect passphrase, key sign-in (<code>EMET-AUTH-046</code>), read integrity, owner-approved condense, staged writes, the machine-line gate, <code>carry_forward</code>, and continuity. <code>docs/RELEASING.md</code> is the content-audit checklist. The automated check is <code>tests/release-content-audit.test.js</code>. Stored memory rows are not rewritten. No new setting is required. ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.</p>
         <h3>What 0.3.8 changed</h3>
@@ -847,7 +851,7 @@ EMET_ACTIVE_GEMS=neurendipity,lean-six-sigma</code></pre>
         <ul class="guides">
           <li>
             <a href="https://github.com/dreamforgestudiollc/EMET/blob/main/docs/ROADMAP.md">Roadmap</a>
-            <span>Upcoming work, with status labels. Not a commitment. Status as of 2026-11-27.</span>
+            <span>Upcoming work, with status labels. Not a commitment. Status as of 2026-12-02.</span>
           </li>
         </ul>
 
@@ -901,7 +905,7 @@ EMET_ACTIVE_GEMS=neurendipity,lean-six-sigma</code></pre>
           </div>
           <div>
             <dt><code>docs/</code></dt>
-            <dd>Setup, deploy, permissions, bots, sub-keys, and the instruction block. The working roadmap is <code>docs/ROADMAP.md</code>. It is not a commitment. Its status date is 2026-11-27.</dd>
+            <dd>Setup, deploy, permissions, bots, sub-keys, and the instruction block. The working roadmap is <code>docs/ROADMAP.md</code>. It is not a commitment. Its status date is 2026-12-02.</dd>
           </div>
           <div>
             <dt><code>gem-library/</code></dt>
@@ -946,7 +950,7 @@ npm run start:http</code></pre>
         <ul class="guides">
           <li>
             <a href="https://github.com/dreamforgestudiollc/EMET/blob/main/CHANGELOG.md">Changelog</a>
-            <span>0.3.9, then the earlier releases. The format is Keep a Changelog.</span>
+            <span>0.3.10, then the earlier releases. The format is Keep a Changelog.</span>
           </li>
           <li>
             <a href="https://github.com/dreamforgestudiollc/EMET/blob/main/CONTRIBUTING.md">Contributing</a>
@@ -962,11 +966,11 @@ npm run start:http</code></pre>
           </li>
           <li>
             <a href="https://github.com/dreamforgestudiollc/EMET/blob/main/docs/ROADMAP.md">Roadmap</a>
-            <span>A working list, not a commitment. Status as of 2026-11-27.</span>
+            <span>A working list, not a commitment. Status as of 2026-12-02.</span>
           </li>
           <li>
             <a href="https://github.com/dreamforgestudiollc/EMET/blob/main/server.json">server.json</a>
-            <span>The registry manifest for 0.3.9.</span>
+            <span>The registry manifest for 0.3.10.</span>
           </li>
           <li>
             <a href="https://github.com/dreamforgestudiollc/EMET/blob/main/README.md#known-gaps">Known gaps</a>
@@ -981,7 +985,7 @@ npm run start:http</code></pre>
 
   <footer class="site-footer">
     <div class="wrap">
-      <p>EMET 0.3.9 · <a href="https://github.com/dreamforgestudiollc/EMET/blob/main/LICENSE">MIT License</a></p>
+      <p>EMET 0.3.10 · <a href="https://github.com/dreamforgestudiollc/EMET/blob/main/LICENSE">MIT License</a></p>
       <p>Copyright Dreamforge Studio LLC and C.I.P.S. LLC.</p>
       <ul class="project-links">
         <li><a href="https://github.com/dreamforgestudiollc/EMET">Repository</a></li>

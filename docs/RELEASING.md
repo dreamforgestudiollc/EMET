@@ -30,10 +30,10 @@ Check each surface against the behavior in this tree, not against a marketing su
 
 ## Current behavior the first-timer path must describe
 
-These already ship in 0.3.8. A first-time reader of Start, Access, the README first-run sections, Setup, Deploy, and Guided setup has to be able to complete a first run without reading the changelog.
+These ship in 0.3.10 and earlier. A first-time reader of Start, Access, the README first-run sections, Setup, Deploy, and Guided setup has to be able to complete a first run without reading the changelog.
 
 1. **ISO document control.** Lead with ISO 9001 7.5.3 / ISO 13485 4.2.5. EMET holds no certification and claims no conformity.
-2. **Two HTTP secrets.** Set the admin password at `/owner/admin-password` after the server is up. Creating it requires the connect passphrase, an owner Authorize token, or an owner session. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. An unset `EMET_OAUTH_PASSPHRASE` is not proof and does not mint recovery codes. The connect passphrase stays on the connect page. The admin password opens the chooser, grants, break-glass, and settings.
+2. **Two HTTP secrets.** Set the admin password at `/owner/admin-password` after the server is up. Creating it requires the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server returns 409 and writes nothing. An unset `EMET_OAUTH_PASSPHRASE` is not proof and does not mint recovery codes. The connect passphrase stays on the connect page. The admin password opens the chooser, grants, break-glass, and settings.
 3. **Connect a client.** Add `https://<host>/mcp` and complete OAuth on the connect page with the connect passphrase, or with a member or guest code when that door is on.
 4. **First session.** Say "initialize." The interview is recorded with `emet_setup_complete`, which creates the owner person.
 5. **Bots and other keys.** A bot, member, or guest signs in with an issued key and the source tag on that key. It never uses the owner password or the admin password. A refused key sign-in is `EMET-AUTH-046`. `EMET-AUTH-045` stays the refusal for the previous bound-door spelling.
@@ -62,7 +62,7 @@ Historical "What 0.3.x changed" sections may name an older release. They must no
 1. Confirm the code in the tag actually does what the notes will say.
 2. Walk the GitHub Pages site and the README as a person who has never heard of EMET: what it is, who it is for, install, first-run setup, first session, first bot. Every step must match this tree.
 3. Audit every surface in the table above against the current feature set, including behavior that shipped in earlier 0.3.x releases and may have been missed then.
-4. Fix every gap in one docs-only pull request. Use the technical-writing standard in this repository. Do not use em dashes or en dashes in new or edited sentences. Historical dashed lines still in the tree are listed exactly in `tests/fixtures/legacy-dash-lines.json`. That list only shrinks, and the audit test pins a ceiling of 224 lines. The content-audit test uses that file, not git.
+4. Fix every gap in one docs-only pull request. Use the technical-writing standard in this repository. Do not use em dashes or en dashes in new or edited sentences. Historical dashed lines still in the tree are listed exactly in `tests/fixtures/legacy-dash-lines.json`. That list only shrinks. `tests/fixtures/legacy-dash-line-hashes.json` stores the SHA-256 of each original line, 224 in all, under the same file names and in the same order. Every current baseline line must hash into that file's list for the same file, and it may appear only as often as it did there. The line count stays at or under 224. The content-audit test uses those files, not git.
 5. Keep owner identifiers out of the public tree.
 6. Add or update `RELEASE_NOTES-<version>.md` so it matches the GitHub release notes and the behavior you just audited.
 7. Point `site/sitemap.xml` `lastmod` at the release date.

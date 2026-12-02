@@ -332,6 +332,10 @@ export async function preflight(ctx, actor, args, toolName) {
   if (!keyDoor && setting('SUBKEYS') === '1') {
     const { prepareSubkeyCall } = await import('./subkeys.js');
     await prepareSubkeyCall({ ...ctx, now }, actor, args, toolName);
+    // An owner close with no handle does not become the sub-key tag. The
+    // session may already be bound to that tag. The close still proceeds,
+    // and carry-forward applies the owner check.
+    if (toolName === 'emet_session_close' && actor.subkeySession !== true && actorIsOwner(actor, ownerId)) return actor;
   } else if (!keyDoor && isWrite) {
     const handle = args && typeof args.session_handle === 'string' ? args.session_handle.trim() : '';
     if (handle.startsWith('emh_')) throw refusal('a sub-key session handle was presented and EMET_SUBKEYS is off. Nothing was written.');
@@ -388,6 +392,28 @@ export async function preflight(ctx, actor, args, toolName) {
         throw refusal(`session ${base} belongs to "${row.agent_tag}"; "${actor.effectiveTag}" may not write in it. Open your own session. Nothing was written.`);
       }
       bindSession(base, actor.effectiveTag, { basis: 'subkey', key_id: actor.subkeyId || null, client_id: actor.clientId || null, person_id: actor.personId || null, login_tag: bound });
+    }
+    return actor;
+  }
+
+  if (keyDoor) {
+    actor.declaredTag = null;
+    actor.sourceBasis = 'subkey';
+    actor.effectiveTag = bound;
+    actor.approvalState = 'subkey';
+    if (!actor.subkeyId && actor.keyId) actor.subkeyId = actor.keyId;
+    const base = !isWrite ? null : (toolName === 'emet_session_open' ? sessionOpenBase(args, now) : sessionBaseOf(args));
+    if (base && bound) {
+      let row = SESSION_BINDINGS.get(base);
+      if (!row) {
+        const stored = await storedSessionTags(db, base, layerCollections);
+        const other = stored.find((t) => t !== bound);
+        if (other) row = { agent_tag: other };
+      }
+      if (row && row.agent_tag !== bound) {
+        throw refusal(`session ${base} belongs to "${row.agent_tag}"; "${bound}" may not write in it. Open your own session. Nothing was written.`);
+      }
+      bindSession(base, bound, { basis: 'subkey', key_id: actor.subkeyId || actor.keyId || null, client_id: actor.clientId || null, person_id: actor.personId || null, login_tag: bound });
     }
     return actor;
   }

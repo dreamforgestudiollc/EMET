@@ -26,6 +26,8 @@ import { setting } from './env.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
+import { createDrainMiddleware, createShutdown, readGraceMs } from './shutdown.js';
+import { mountReadiness } from './readiness.js';
 
 import { mcpAuthRouter, createOAuthMetadata, getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
@@ -33,7 +35,7 @@ import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middlew
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { owlRetirementFailureLine } from './grants.js';
+import { owlRetirementFailureLine, OWNER_LOGIN_TAG } from './grants.js';
 import { EMET_VERSION } from './version.js';
 
 
@@ -41,6 +43,10 @@ const db = await import('./database.js');
 const t = await import('./tools.js');
 const { dispatchTool } = await import('./dispatch.js');
 const { MongoOAuthProvider, withCimdMetadata, revokeTokensForKey } = await import('./oauth-provider.js');
+const { ADVERTISED_SCOPES, authorizeScopeDecision } = await import('./authorize-scope-statechart.js');
+const {
+  isSubkeyBearer, bearerValue, readSourceHeader, subkeyBearerAuth, publicSubkeyRefusal
+} = await import('./subkey-bearer.js');
 const { requestLogger } = await import('./request-log.js');
 const { securityHeaders } = await import('./security-headers.js');
 const { ApproveThrottle } = await import('./approve-throttle.js');
@@ -166,6 +172,11 @@ const approveThrottle = new ApproveThrottle();
 const app = express();
 app.set('trust proxy', TRUST_PROXY);
 
+// Shared with /ready and the signal handler. False until the first signal.
+const drainState = { draining: false };
+// First middleware. No-op until draining. GET /health and GET /ready pass through.
+app.use(createDrainMiddleware(drainState));
+
 // On every response, including /mcp, the OAuth metadata routes, errors, and
 // the consent page. The consent page still sets its own content security policy.
 app.use(securityHeaders);
@@ -175,6 +186,7 @@ app.use(securityHeaders);
 app.use(requestLogger({ enabled: process.env.EMET_REQUEST_LOG !== '0' }));
 
 app.get('/health', (_req, res) => res.json({ ok: true, service: 'emet', tools: t.TOOLS.length, cimd: provider.cimdEnabled }));
+mountReadiness(app, { dbManager, drain: drainState });
 
 app.get('/statechart', async (_req, res) => {
   const { statechartBody } = await import('./access-statechart.js');
@@ -248,7 +260,10 @@ const AUTH_OPTIONS = {
   provider,
   issuerUrl: new URL(PUBLIC_URL),
   resourceServerUrl: RESOURCE_URL,
-  scopesSupported: ['emet.read', 'emet.write', 'emet.console'],
+  // emet.console is not advertised. The console requests it on its own
+  // authorize URL. A client that asks for every advertised scope sends
+  // emet.read and emet.write.
+  scopesSupported: [...ADVERTISED_SCOPES],
   resourceName: 'EMET Memory',
 };
 
@@ -284,8 +299,23 @@ app.post('/oauth/approve', express.urlencoded({ extended: false }), async (req, 
     const wantsInvite = Boolean(invite_code && String(invite_code).trim());
     const { CONSOLE_SCOPE, consoleAudience, parseDeviceKey, deviceIdForKey } = await import('./console-session.js');
     const scopeList = scopes ? String(scopes).split(' ').filter(Boolean) : [];
-    const consoleScope = scopeList.includes(CONSOLE_SCOPE);
-    const consoleOwner = consoleScope && !wantsInvite && !postedKey;
+    const decision = authorizeScopeDecision({
+      scopes: scopeList,
+      invite: wantsInvite,
+      door: wantsInvite ? 'invite' : (postedKey ? 'key' : 'owner')
+    });
+    const consoleScope = decision.console === true;
+    const consoleOwner = decision.outcome === 'console_owner';
+    // A console scope mixed with an invite, or with another scope, is refused
+    // here, before an invite code is redeemed, so the refusal cannot spend it.
+    if (decision.outcome === 'reject') {
+      res.locals.reason = 'console_scope';
+      res.status(400).setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end('<p style="font-family:system-ui;background:#12141a;color:#e8e6e0;padding:24px">The console asks only for emet.console. Nothing was granted.</p>');
+    }
+    // A posted sub-key is a different consent: key only, or the passphrase
+    // plus that key. A wrong passphrase does not fall through to the key-only
+    // consent.
     let keySignIn = null;
     if (wantsInvite) {
       await dbManager.getConnection('working');
@@ -337,7 +367,7 @@ app.post('/oauth/approve', express.urlencoded({ extended: false }), async (req, 
         res.locals.reason = 'legacy_bound_tag';
         return res.status(400).end('use bound-host (EMET-AUTH-045)');
       }
-      sourceTag = requested || 'owner';
+      sourceTag = requested || OWNER_LOGIN_TAG;
     }
     const { isOwlIdentity } = await import('./owl.js');
     if (isOwlIdentity(client_id) || isOwlIdentity(sourceTag)) {
@@ -359,7 +389,7 @@ app.post('/oauth/approve', express.urlencoded({ extended: false }), async (req, 
       res.locals.reason = 'redirect_uri_not_registered';
       return res.status(400).end('redirect_uri not registered');
     }
-    if (consoleScope && (scopeList.length !== 1 || wantsInvite)) {
+    if (decision.outcome === 'reject') {
       res.locals.reason = 'console_scope';
       res.status(400).setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.end('<p style="font-family:system-ui;background:#12141a;color:#e8e6e0;padding:24px">The console asks only for emet.console. Nothing was granted.</p>');
@@ -456,7 +486,7 @@ app.post('/oauth/approve', express.urlencoded({ extended: false }), async (req, 
               device_id: deviceKey ? deviceIdForKey(deviceKey) : null,
               admin_password_version: null
             }
-          } : {})
+          } : (decision.reason === 'drop_console' ? { scopes: decision.scopes } : {}))
         });
         const keyUrl = new URL(redirect_uri);
         keyUrl.searchParams.set('code', keyCode);
@@ -473,7 +503,7 @@ app.post('/oauth/approve', express.urlencoded({ extended: false }), async (req, 
     }
     approveThrottle.recordSuccess(req.ip);
     res.locals.reason = client.cimd ? 'approved_cimd' : 'approved_dcr';
-    const requestedScopes = inviteScopes || (scopes ? String(scopes).split(' ').filter(Boolean) : []);
+    const requestedScopes = inviteScopes || decision.scopes;
     // A passphrase approval with no requested scopes is the owner. Store that
     // as the full-access alias so an empty HTTP scope list never means owner.
     const grantedScopes = inviteSubject ? requestedScopes : (requestedScopes.length ? requestedScopes : ['emet']);
@@ -523,7 +553,36 @@ mountConsole(app, {
 });
 
 // Protected MCP endpoint (bearer required -> body parse -> streamable HTTP)
-app.post('/mcp', requireBearerAuth({ verifier: provider, resourceMetadataUrl: PRM_URL }), express.json({ limit: '256kb' }), async (req, res) => {
+const oauthBearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: PRM_URL });
+
+// A bearer with the full emk_<key_id>_<secret> shape is a sub-key, not an
+// OAuth access token. Anything else, including a short emk_ prefix, stays
+// on the OAuth bearer check.
+async function mcpAuth(req, res, next) {
+  const token = bearerValue(req.headers && req.headers.authorization);
+  if (!isSubkeyBearer(token)) return oauthBearer(req, res, next);
+  try {
+    const source = readSourceHeader(req.headers);
+    const { registeredSourceTags } = await import('./setup.js');
+    // One check. A missing or repeated source tag is an empty tag, so the
+    // HMAC still runs and the refusal names the header.
+    const auth = await subkeyBearerAuth({
+      ...t.approvalsDeps,
+      endConsents: (keyId) => revokeTokensForKey(dbManager.db, provider.prefix, keyId)
+    }, {
+      authorization: req.headers.authorization,
+      source: source.ok ? source.tag : '',
+      registry: registeredSourceTags()
+    });
+    req.auth = auth;
+    return next();
+  } catch (err) {
+    res.locals.reason = 'subkey_refused';
+    res.status(401).json({ error: 'invalid_token', error_description: publicSubkeyRefusal(err) });
+  }
+}
+
+app.post('/mcp', mcpAuth, express.json({ limit: '256kb' }), async (req, res) => {
   try {
     if (consoleTokenOnMcp(req.auth)) {
       res.locals.reason = 'console_token';
@@ -542,11 +601,25 @@ app.post('/mcp', requireBearerAuth({ verifier: provider, resourceMetadataUrl: PR
   }
 });
 
-export { app, dbManager };
+export { app, dbManager, drainState };
 
 // EMET_HTTP_LISTEN=0 lets a test import this module and POST /oauth/approve
 // without binding the production port. Production does not set it.
-if (process.env.EMET_HTTP_LISTEN !== '0') (async () => {
+// Handlers are armed before the Mongo connect so a stop during boot still exits.
+if (process.env.EMET_HTTP_LISTEN !== '0') {
+  let httpServer = null;
+  const shutdown = createShutdown({
+    getServer: () => httpServer,
+    dbManager,
+    drain: drainState,
+    log: (line) => console.error(line),
+    graceMs: readGraceMs(),
+    exit: (code) => process.exit(code)
+  });
+  process.on('SIGTERM', shutdown.onSignal);
+  process.on('SIGINT', shutdown.onSignal);
+  console.error('[emet] boot');
+  (async () => {
   if (!PASSPHRASE) console.error('[emet] WARNING: EMET_OAUTH_PASSPHRASE unset — all authorization attempts will be rejected.');
   try { await dbManager.ensureClient(); console.error('[emet] Mongo connected'); }
   catch (e) { console.error('[emet] Mongo connect FAILED:', e.message); }
@@ -574,7 +647,7 @@ if (process.env.EMET_HTTP_LISTEN !== '0') (async () => {
     }
   }
   catch (e) { console.error('[emet] GEM socket failed closed'); }
-  app.listen(PORT, HOST, () => {
+  httpServer = app.listen(PORT, HOST, () => {
     console.error(`[emet] listening ${PUBLIC_URL} (bind ${HOST}:${PORT}); /mcp OAuth-protected; PRM ${PRM_URL}`);
     console.error(app.locals.breakGlassStartupLine());
     console.error(app.locals.rotateStartupLine());
@@ -582,4 +655,5 @@ if (process.env.EMET_HTTP_LISTEN !== '0') (async () => {
   import('./subkeys.js').then((m) => m.startFlagOffSweep((msg) => console.error(`[emet] ${msg}`))).catch(() => console.error('[emet] sub-key flag-off sweep failed'));
   import('./subkeys.js').then((m) => m.startStrandedSweep((msg) => console.error(`[emet] ${msg}`), dbManager)).catch(() => console.error('[emet] sub-key sweep failed'));
   import('./error-log.js').then((m) => m.startErrorLogRotation()).catch(() => {});
-})();
+  })();
+}

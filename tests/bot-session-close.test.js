@@ -39,6 +39,9 @@
  */
 import { test, testGroup, summary } from './harness.js';
 import assert from 'assert';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { GRAPH_WRITE_TOOLS, sessionOf } from '../src/session-graph.js';
 import { makeStore, withStore } from './memstore.js';
 
@@ -133,7 +136,7 @@ async function withEnv(vars, fn) {
  * `episodic` overrides fields of the session record; `extraEpisodic` seeds
  * more entries before the handoff; `skipHandoff` stops before it.
  */
-async function botSessionReadyToClose(db, slug, T, { tag = BOT, episodic = {}, extraEpisodic = [], skipHandoff = false, seedMain = true } = {}) {
+async function botSessionReadyToClose(db, slug, T, { tag = BOT, episodic = {}, extraEpisodic = [], skipHandoff = false, seedMain = true, handoffId = `bots/${tag}/HANDOFF.md` } = {}) {
   if (seedMain) seedMainRecords(db);
   const opened = await go(db, 'emet_session_open', { slug, load_id: await fullStartup() }, T);
   assert.ok(!opened.isError, text(opened).slice(0, 300));
@@ -155,7 +158,6 @@ async function botSessionReadyToClose(db, slug, T, { tag = BOT, episodic = {}, e
   await sg.graphAfter('save_to_layer', { layer: 'episodic', session_id: sid }, { id: record.id }, db, null, T);
   let handoffVersion = null;
   if (!skipHandoff) {
-    const handoffId = `bots/${tag}/HANDOFF.md`;
     const beforeHandoff = sessionWrites(db);
     const h = await go(db, 'write_doc', { doc_id: handoffId, content: `# Handoff (${tag})\nnext: next week's intake\n`, source: tag, session_id: sid }, T);
     assert.ok(!h.isError, text(h).slice(0, 300));
@@ -170,7 +172,7 @@ async function botSessionReadyToClose(db, slug, T, { tag = BOT, episodic = {}, e
     }, 'bot handoff step settled');
   }
   const receipts = { working_docs: [intakeId], episodic_id: record.id, transcript_session_id: base, transcript_parts: [sid],
-    transcript_exchanges: 1, handoff_doc: `bots/${tag}/HANDOFF.md`, handoff_version: handoffVersion };
+    transcript_exchanges: 1, handoff_doc: handoffId, handoff_version: handoffVersion };
   return { sid, base, receipts, intakeId, session_start: Math.floor((wall - 3600000) / 1000) };
 }
 
@@ -227,6 +229,90 @@ testGroup('M1 (test 1): a bot session closes complete against bots/<tag>/HANDOFF
     const { BOT_RECEIPT_FIELDS } = await import('../src/session.js');
     assert.deepStrictEqual(Object.keys(BOT_RECEIPT_FIELDS).sort(),
       ['episodic_id', 'handoff_doc', 'handoff_version', 'transcript_exchanges', 'transcript_parts', 'transcript_session_id', 'working_docs']);
+    assert.match(BOT_RECEIPT_FIELDS.handoff_doc, /HANDOFF\/<tag>\.md/);
+    assert.equal(BOT_RECEIPT_FIELDS.handoff_doc.includes('bots/'), false);
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const bots = fs.readFileSync(path.join(root, 'docs/BOTS.md'), 'utf8');
+    assert.match(bots, /forms it points to:.*templates\/TAGHANDOFF\.md/);
+    assert.match(bots, /A bot keeps its own handoff, `HANDOFF\/<tag>\.md`/);
+  });
+  test('legacy handoff ids are named only in legacy-compat sentences, and the BOTHANDOFF template names itself', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+    // Walk the repo so a new page is covered. Skip node_modules, records
+    // (private history), tests, and src (comments are outside this pin).
+    // A directory whose name starts with '.' is tooling, not a doc page.
+    // CHANGELOG.md is skipped: historical entries name the old id on purpose.
+    const skipDirs = new Set(['node_modules', 'records', 'tests', 'src']);
+    const hitStrings = ['bots/<tag>/HANDOFF.md', 'bots/<source tag>/HANDOFF.md', 'BOTHANDOFF'];
+    // Sentence split is the first '.', '!', or '?' followed by whitespace.
+    // legacy-compat must be in the hit sentence, or in the sentence immediately
+    // before it when that sentence starts with That, This, It, or a lowercase pronoun.
+    const pronoun = /^(?:it|this|that|they|them|he|she|we|you|these|those)$/;
+    const allowsPrevious = (sentence) => {
+      const word = sentence.split(/\s+/)[0].replace(/[^A-Za-z]/g, '');
+      return word === 'That' || word === 'This' || word === 'It' || pronoun.test(word);
+    };
+    const files = [];
+    const walk = (dir) => {
+      for (const name of fs.readdirSync(dir)) {
+        const full = path.join(dir, name);
+        if (fs.statSync(full).isDirectory()) {
+          if (skipDirs.has(name) || name.startsWith('.')) continue;
+          walk(full);
+          continue;
+        }
+        if (!name.endsWith('.md') && !name.endsWith('.html')) continue;
+        if (path.relative(root, full) === 'CHANGELOG.md') continue;
+        files.push(full);
+      }
+    };
+    walk(root);
+    const templateRel = path.join('templates', 'BOTHANDOFF.md');
+    const templateBody = fs.readFileSync(path.join(root, templateRel), 'utf8');
+    assert.match(templateBody, /legacy-compat/);
+    assert.match(templateBody, /DRAFT/);
+    assert.ok(files.some((full) => path.relative(root, full) === templateRel), 'templates/BOTHANDOFF.md was not scanned');
+    const flagged = [];
+    for (const full of files) {
+      const rel = path.relative(root, full);
+      const selfNamed = rel === templateRel;
+      const lines = fs.readFileSync(full, 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        const sentences = trimmed.split(/(?<=[.!?])\s+/);
+        sentences.forEach((sentence, j) => {
+          const hits = hitStrings.filter((h) => sentence.includes(h) && !(selfNamed && h === 'BOTHANDOFF'));
+          if (hits.length === 0) return;
+          if (sentence.includes('legacy-compat')) return;
+          if (j > 0 && sentences[j - 1].includes('legacy-compat') && allowsPrevious(sentence)) return;
+          flagged.push(`${rel}:${i + 1}`);
+        });
+      });
+    }
+    assert.deepStrictEqual(flagged, [], `legacy handoff id outside a legacy-compat sentence: ${flagged.join(', ')}`);
+  });
+  test('with the tag-handoff flag off, a close receipt names HANDOFF/<tag>.md', async () => {
+    const db = makeStore();
+    const T = new Date();
+    const handoffId = `HANDOFF/${BOT}.md`;
+    const s = await botSessionReadyToClose(db, 'canonical-handoff', T, { handoffId });
+    assert.equal(process.env.EMET_TAG_HANDOFFS, undefined);
+    const c = dataOf(await close(db, s));
+    assert.strictEqual(c.state, 'complete', JSON.stringify(c.missing));
+    assert.strictEqual(c.checked.session_records.handoff_doc, handoffId);
+    assert.match(c.receipt_fields.handoff_doc, new RegExp(handoffId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(c.receipt_fields.handoff_doc.includes('bots/'), false);
+  });
+  test('with the tag-handoff flag off, a close receipt names bots/<tag>/HANDOFF.md when that is the only copy', async () => {
+    const db = makeStore();
+    const T = new Date();
+    const s = await botSessionReadyToClose(db, 'legacy-only-handoff', T);
+    assert.equal(process.env.EMET_TAG_HANDOFFS, undefined);
+    const c = dataOf(await close(db, s));
+    assert.strictEqual(c.state, 'complete', JSON.stringify(c.missing));
+    assert.strictEqual(c.checked.session_records.handoff_doc, BOT_HANDOFF);
+    assert.match(c.receipt_fields.handoff_doc, new RegExp(BOT_HANDOFF.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   });
   test('a bot that keeps its own board lists it under bots/<tag>/ (board_doc optional, checked when given)', async () => {
     const db = makeStore();

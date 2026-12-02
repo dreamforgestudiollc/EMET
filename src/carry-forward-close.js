@@ -8,11 +8,15 @@
  *
  * A records/ session disposition (templates/SESSIONDISPOSITION.md)
  * documents that fact. The row does not close the graph and it is not a
- * receipt. This path closes the graph only when the owner door, or the
- * credential that wrote the session, cites that current row and the later
- * continuity versions that superseded the receipts. Transcripts stay.
- * A declared source is not authority. A refused call is not a blocked close
- * and is not counted.
+ * receipt. This path closes the graph when the owner door, or the credential
+ * that wrote the session, cites that current row and continuity versions that
+ * cover the session. A later session's versions do. So does the current tip
+ * of this session's own handoff and board, when that tip is still the version
+ * in force, the disposition names it, and this session wrote no working
+ * document. A citation of an older version, or of a tip that does not record
+ * a document this session wrote, is refused. A bot cites its own handoff and
+ * does not cite the main records. Transcripts stay. A declared source is not
+ * authority. A refused call is not a blocked close and is not counted.
  */
 
 import { COLLECTION_PREFIX } from './database.js';
@@ -104,8 +108,11 @@ export function carryForwardAuthority(actor, evidence = {}) {
   const credTag = credentialTag(a);
   const sameTag = !!credTag && !!evidence.sessionTag && credTag === evidence.sessionTag;
   const sameClient = !!(opened && a.clientId && opened.client_id === a.clientId && a.personId && opened.person_id === a.personId);
-  const doorOk = a.door === 'member' || a.door === 'owner' || a.door == null;
-  if (doorOk && (sameClient || sameTag)) return { ok: true, basis: 'writer' };
+  const callerKey = a.subkeyId || a.keyId || null;
+  const sameKey = !!(callerKey && opened && opened.key_id && callerKey === opened.key_id);
+  const keyOpener = a.door === 'key' && (sameTag || sameKey);
+  const doorOk = a.door === 'member' || a.door === 'owner' || a.door == null || keyOpener;
+  if (doorOk && (sameClient || sameTag || (a.door === 'key' && sameKey))) return { ok: true, basis: 'writer' };
   return { ok: false, basis: null, reason: 'carry-forward close needs the owner door, or the credential that opened this session' };
 }
 
@@ -118,6 +125,154 @@ function laterWriter(writers, docId, sessionBase) {
   if (!writers || typeof writers.get !== 'function' || !sessionBase) return false;
   const wrote = writerBase(writers.get(docId));
   return !!wrote && wrote !== sessionBase;
+}
+
+const TIP_CITE = /([A-Za-z0-9_./-]+\.md)\s+v(\d+)/g;
+
+export const CLOSE_ATTESTATION = 'nothing further needs carrying';
+
+const CONTRADICTIONS = [
+  'still needs carrying',
+  'still need carrying',
+  'everything still needs carrying',
+  'facts remain',
+  'facts still remain',
+  'needs to be carried',
+];
+
+/** The standing-tip sentence in carried_forward_to. A contradiction refuses even when the sentence is also present. */
+export function continuityAttestation(text) {
+  if (typeof text !== 'string') return { present: false, contradicted: false };
+  const t = text.toLowerCase().replace(/\s+/g, ' ');
+  return {
+    present: t.includes(CLOSE_ATTESTATION),
+    contradicted: CONTRADICTIONS.some((p) => t.includes(p)),
+  };
+}
+
+/** Versions named in a disposition's carried_forward_to cell. */
+export function carriedForwardTipVersions(text) {
+  const named = new Map();
+  if (typeof text !== 'string' || !text.trim()) return named;
+  const re = new RegExp(TIP_CITE.source, 'g');
+  let match;
+  while ((match = re.exec(text))) named.set(match[1], Number(match[2]));
+  return named;
+}
+
+export const STANDING_FIELD_FORM =
+  'carried_forward_to must contain only the required version citations and the sentence "nothing further needs carrying", separated by a comma, a semicolon, or and. Each citation appears once. Any other citation is refused.';
+
+/**
+ * Receipt text for this caller. The example names only the citations this
+ * close requires, at the versions in force. A bot's list is its own handoff.
+ */
+export function standingReceiptGuidance(citations) {
+  const rows = [];
+  const seen = new Set();
+  for (const cite of citations || []) {
+    const id = cite && typeof cite.doc_id === 'string' ? cite.doc_id.trim() : '';
+    const version = cite && Number.isInteger(cite.version) ? cite.version : null;
+    if (!id || version == null || seen.has(id)) continue;
+    seen.add(id);
+    rows.push(`${id} v${version}`);
+  }
+  const example = rows.length ? `${rows.join(' and ')}; ${CLOSE_ATTESTATION}` : CLOSE_ATTESTATION;
+  const which = rows.length > 1
+    ? 'the required HANDOFF and STATE version citations'
+    : 'the required handoff version citation';
+  return `carried_forward_to may contain only ${which} and the sentence "${CLOSE_ATTESTATION}", joined by a comma, a semicolon, or and. Any other text is refused. One valid field is: ${example}.`;
+}
+
+/**
+ * The standing-tip cell is only version citations and the attestation sentence.
+ * Separators are a comma, a semicolon, or and. The sentence may end with one period.
+ * The field is the only authority for that sentence.
+ */
+export function standingTipField(text) {
+  if (typeof text !== 'string') return { ok: false, sentenceOnly: false, ids: [] };
+  const collapsed = text.trim().replace(/\s+/g, ' ');
+  const re = new RegExp(TIP_CITE.source, 'g');
+  const spans = [];
+  const ids = [];
+  const seen = new Set();
+  let duplicate = false;
+  let match;
+  while ((match = re.exec(collapsed))) {
+    if (seen.has(match[1])) duplicate = true;
+    seen.add(match[1]);
+    ids.push(match[1]);
+    spans.push([match.index, match.index + match[0].length]);
+  }
+  const lower = collapsed.toLowerCase();
+  const at = lower.indexOf(CLOSE_ATTESTATION);
+  let sentence = null;
+  if (at !== -1) {
+    const before = at === 0 || /[\s,;]/.test(lower[at - 1]);
+    let end = at + CLOSE_ATTESTATION.length;
+    const after = lower[end];
+    const bounded = end === lower.length || /[\s,;.]/.test(after);
+    if (before && bounded && lower.indexOf(CLOSE_ATTESTATION, end) === -1) {
+      if (after === '.') end += 1;
+      sentence = [at, end];
+    }
+  }
+  if (!sentence || duplicate || seen.size === 0) {
+    return { ok: false, sentenceOnly: !!sentence && seen.size === 0 && !duplicate, ids };
+  }
+  spans.push(sentence);
+  spans.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i][0] < spans[i - 1][1]) return { ok: false, sentenceOnly: false, ids };
+  }
+  let rest = '';
+  let cursor = 0;
+  for (const [start, end] of spans) {
+    rest += collapsed.slice(cursor, start);
+    cursor = end;
+  }
+  rest += collapsed.slice(cursor);
+  const stripped = rest.replace(/\band\b/gi, ' ').replace(/[,;]+/g, ' ').replace(/\s+/g, '');
+  return { ok: stripped === '', sentenceOnly: false, ids };
+}
+
+/**
+ * Documents this session wrote, other than a records/ disposition.
+ * A retired row this session wrote still counts. An episodic entry and the
+ * transcript are the session record, not a continuity fact the handoff has
+ * to absorb.
+ */
+export async function sessionContinuityFacts(db, sessionBase) {
+  if (!db || !sessionBase) return [];
+  const pattern = `^${String(sessionBase).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:_(?:verbatim_)?part\\d+)?$`;
+  const rows = await db.collection('documents').find(
+    { session_id: { $regex: pattern } },
+    { projection: { doc_id: 1, session_id: 1 } }
+  ).toArray();
+  const facts = [];
+  for (const row of rows || []) {
+    const id = row && typeof row.doc_id === 'string' ? row.doc_id.trim() : '';
+    if (!id || id.startsWith('records/')) continue;
+    if (writerBase(row.session_id) !== sessionBase) continue;
+    facts.push(id);
+  }
+  return [...new Set(facts)].sort();
+}
+
+function predatesSession(doc, anchorMs) {
+  const ms = toMillis(doc && doc.updated_at);
+  return anchorMs != null && ms != null && ms <= anchorMs;
+}
+
+function foreignLine(label, id, version, wrote, sessionBase, { standing, factIds }) {
+  const facts = Array.isArray(factIds) ? factIds : [];
+  if (standing && facts.length) {
+    return `${label} v${version} predates this session (written by session ${wrote}), and this session wrote ${facts.join(', ')}; that version does not record it. Write the handoff and the board this credential cites, then use a normal receipt close. Do not cite it with carry_forward.`;
+  }
+  if (standing) {
+    return `${label} v${version} is still the tip and was written by session ${wrote} before this session. No newer version exists. Cite it with carry_forward. The disposition must name ${id} v${version} and say nothing further needs carrying.`;
+  }
+  return `${label} v${version} was written by session ${wrote}, not ${sessionBase}; cite it with carry_forward`;
 }
 
 /**
@@ -157,29 +312,39 @@ export function supersededStrikeSkipped(problems, { writers, handoffDoc, session
 
 /**
  * Receipt versions that match the store, written by a different session.
- * Those numbers are the later continuity record, not this session's receipt.
+ * A later write is cited with carry_forward. A tip that still predates this
+ * session is cited the same way only when this session wrote no working
+ * document. A tip that predates this session and does not record a document
+ * this session wrote is not a carry_forward citation.
  */
-export function foreignContinuityProblems({ receipts, writers, handoffDoc, sessionBase, documents } = {}) {
-  if (!receipts || !sessionBase) return [];
+export function foreignContinuityAdvice({ receipts, writers, handoffDoc, sessionBase, documents, anchorMs, factIds } = {}) {
+  if (!receipts || !sessionBase) return { problems: [], standingClose: false };
   const byId = new Map((documents || []).map((d) => [d.doc_id, d]));
   const problems = [];
+  let standing = 0;
+  let other = 0;
+  const consider = (label, id, version, doc) => {
+    if (!doc || !doc.exists || version !== doc.version || !laterWriter(writers, id, sessionBase)) return;
+    const wrote = writerBase(writers.get(id));
+    const early = predatesSession(doc, anchorMs);
+    if (early) standing += 1;
+    else other += 1;
+    problems.push(foreignLine(label, id, doc.version, wrote, sessionBase, { standing: early, factIds }));
+  };
   const handoff = handoffDoc ? byId.get(handoffDoc) : null;
-  if (handoff && handoff.exists && typeof receipts.handoff_version === 'number' && receipts.handoff_version === handoff.version
-      && laterWriter(writers, handoffDoc, sessionBase)) {
-    const wrote = writerBase(writers.get(handoffDoc));
-    problems.push(`handoff v${handoff.version} was written by session ${wrote}, not ${sessionBase}; cite it with carry_forward`);
-  }
+  if (typeof receipts.handoff_version === 'number') consider('handoff', handoffDoc, receipts.handoff_version, handoff);
   const boardId = typeof receipts.board_doc === 'string' ? receipts.board_doc : null;
   const board = boardId ? byId.get(boardId) : null;
-  if (board && board.exists && typeof receipts.board_version === 'number' && receipts.board_version === board.version
-      && laterWriter(writers, boardId, sessionBase)) {
-    const wrote = writerBase(writers.get(boardId));
-    problems.push(`board ${boardId} v${board.version} was written by session ${wrote}, not ${sessionBase}; cite it with carry_forward`);
-  }
-  return problems;
+  if (typeof receipts.board_version === 'number') consider('board ' + boardId, boardId, receipts.board_version, board);
+  const facts = Array.isArray(factIds) ? factIds : [];
+  return { problems, standingClose: standing > 0 && other === 0 && facts.length === 0 };
 }
 
-export function assessCitations(citations, docs, { requiredIds = [], forbiddenIds = [], sessionBase, anchorMs } = {}) {
+export function foreignContinuityProblems(options = {}) {
+  return foreignContinuityAdvice(options).problems;
+}
+
+export function assessCitations(citations, docs, { requiredIds = [], forbiddenIds = [], sessionBase, anchorMs, standingIds, factIds } = {}) {
   const problems = [];
   const byId = docs instanceof Map ? docs : new Map((docs || []).map((d) => [d.doc_id, d]));
   if (!Array.isArray(citations) || citations.length === 0) {
@@ -212,8 +377,12 @@ export function assessCitations(citations, docs, { requiredIds = [], forbiddenId
       problems.push(`citation ${id} v${version} was written in this session; use a normal receipt close`);
     }
     const ms = toMillis(doc.updated_at);
-    if (anchorMs == null || ms == null || ms <= anchorMs) { // citation-later
-      problems.push(`citation ${id} v${version} is not later than this session`);
+    const standing = standingIds instanceof Set && standingIds.has(id) && doc.version === version;
+    if ((anchorMs == null || ms == null || ms <= anchorMs) && !standing) { // citation-later
+      const recorded = Array.isArray(factIds) && factIds.length
+        ? `; this session wrote ${factIds.join(', ')}, which that version does not record`
+        : '';
+      problems.push(`citation ${id} v${version} is not later than this session${recorded}`);
     }
   }
   for (const id of requiredIds) {
@@ -238,8 +407,10 @@ function refused(problems, extra = {}) {
     instructions:
       'The session is NOT saved. The session graph stays open, and no transcript was deleted. ' +
       'This refusal is not a blocked close and is not counted. ' +
-      'Cite the current records/ disposition and the later HANDOFF and STATE versions, ' +
-      'or use a normal receipt close when this session\'s receipts still match the store.'
+      'Cite the current records/ disposition and the later HANDOFF and STATE versions. ' +
+      'When no newer version exists and this session wrote no working document, carried_forward_to may contain only those version citations and the sentence "nothing further needs carrying", separated by a comma, a semicolon, or and. The field is the only authority for that sentence. ' +
+      'A bot cites its own handoff and does not cite the main records. ' +
+      'Or use a normal receipt close when this session\'s receipts still match the store.'
   };
 }
 
@@ -331,7 +502,7 @@ export async function runCarryForwardClose(db, options = {}) {
 
   const mains = mainRecordIds();
   const bot = loaded.tag && isBotTag(loaded.tag);
-  const requiredIds = bot ? [botHandoffDoc(loaded.tag)] : mains;
+  const requiredIds = bot ? [await botHandoffDoc(loaded.tag, db)] : mains;
   const forbiddenIds = bot ? mains : [];
   const citeIds = new Set(requiredIds);
   for (const cite of Array.isArray(spec.citations) ? spec.citations : []) {
@@ -348,20 +519,53 @@ export async function runCarryForwardClose(db, options = {}) {
       : { doc_id: id, exists: false });
   }
   const anchorMs = anchorMillis(session, loaded.rows);
+  const dispositionBody = await db.collection('documents').findOne(
+    { doc_id: exact.doc_id },
+    { projection: { content: 1 } }
+  );
+  const coveredRow = parseDispositionRows(dispositionBody && dispositionBody.content).find(
+    (row) => !row.inserted_id && (row.session_id === base || row.session_id === requested)
+  );
+  const carriedCell = coveredRow && coveredRow.carried_forward_to;
+  const namedTips = carriedForwardTipVersions(carriedCell);
+  const factIds = await sessionContinuityFacts(db, base);
+  const standingCandidates = new Set();
+  if (factIds.length === 0) {
+    for (const [id, version] of namedTips) {
+      const doc = found.get(id);
+      if (!doc || doc.exists === false || doc.version !== version) continue;
+      if (!predatesSession(doc, anchorMs)) continue;
+      const wrote = writerBase(doc.session_id);
+      if (wrote && wrote === base) continue;
+      standingCandidates.add(id);
+    }
+  }
+  const field = standingTipField(carriedCell);
+  const allowed = new Set(requiredIds);
+  const extraCitation = (field.ids || []).some((id) => !allowed.has(id));
+  const strictField = field.ok && !extraCitation;
+  const standingIds = strictField ? standingCandidates : new Set();
   const citeProblems = assessCitations(spec.citations, found, {
-    requiredIds, forbiddenIds, sessionBase: base, anchorMs
+    requiredIds, forbiddenIds, sessionBase: base, anchorMs, standingIds, factIds
   });
+  if (standingCandidates.size > 0 && !strictField && !field.sentenceOnly) {
+    citeProblems.unshift(STANDING_FIELD_FORM);
+  }
   if (citeProblems.length) return refused(citeProblems, { session_id: base, disposition: exact.disposition });
 
   const citations = (spec.citations || []).map((cite) => ({ doc_id: cite.doc_id.trim(), version: cite.version }));
   const citedText = citations.map((c) => `${c.doc_id} v${c.version}`).join(', ');
+  const standingCited = citations.filter((cite) => standingIds.has(cite.doc_id));
+  const continuityLabel = standingCited.length === 0
+    ? 'Later continuity'
+    : (standingCited.length === citations.length ? 'Standing tip' : 'Continuity');
   return {
     state: 'complete',
     speak: [
       `Carry-forward close: ${base}`,
       `Authority: ${auth.basis}`,
       `Disposition: ${exact.doc_id} v${exact.version} ${exact.disposition}`,
-      `Later continuity: ${citedText}`,
+      `${continuityLabel}: ${citedText}`,
       'Transcript: retained',
       'Close state: complete'
     ],
@@ -380,7 +584,9 @@ export async function runCarryForwardClose(db, options = {}) {
     close_attempts: { counted: false, escalated: false },
     instructions:
       'Say every line of `speak` to the user, in order. ' +
-      'This session is closed by carry-forward. The disposition and the later continuity versions were cited. ' +
+      (continuityLabel === 'Standing tip'
+        ? 'This session is closed by carry-forward. The disposition names the current tips and says nothing further needs carrying. Those tips were cited. '
+        : 'This session is closed by carry-forward. The disposition and the later continuity versions were cited. ') +
       'The transcript was kept. This is not a receipt close. After `speak`, tell the user the session is saved, in one line.'
   };
 }

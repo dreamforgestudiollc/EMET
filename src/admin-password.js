@@ -158,6 +158,50 @@ function hostRecoveryToken() {
   return token;
 }
 
+let setupWarned = false;
+
+/**
+ * One-time operator token that confirms the first admin password save. The
+ * connect passphrase, an owner Authorize token, or an owner session is the
+ * same confirmation. Empty is not permission. A value that matches the
+ * connect passphrase or EMET_ADMIN_RECOVERY is ignored, so those secrets stay
+ * separate.
+ */
+export function adminSetupToken() {
+  const token = setting('ADMIN_SETUP_TOKEN') || '';
+  if (!token) return '';
+  const connect = setting('OAUTH_PASSPHRASE') || '';
+  const recovery = setting('ADMIN_RECOVERY') || '';
+  if ((connect && safeEqual(token, connect)) || (recovery && safeEqual(token, recovery))) {
+    if (!setupWarned) {
+      setupWarned = true;
+      console.error('[emet] EMET_ADMIN_SETUP_TOKEN matches another owner secret, so it is ignored');
+    }
+    return '';
+  }
+  return token;
+}
+
+/** True when the presented value is the configured setup token. An unset token never matches. */
+export function setupTokenMatches(presented) {
+  const token = adminSetupToken();
+  if (!token) return false;
+  return safeEqual(typeof presented === 'string' ? presented : '', token);
+}
+
+/** An owner Authorize access token. A member token and a missing token are not proof. */
+export async function ownerAuthorizeTokenOk(provider, authorization) {
+  const header = typeof authorization === 'string' ? authorization : '';
+  const bearer = /^Bearer\s+(\S+)/i.exec(header);
+  if (!bearer || !provider || typeof provider.verifyAccessToken !== 'function') return false;
+  try {
+    const auth = await provider.verifyAccessToken(bearer[1]);
+    return Boolean(auth && auth.extra && auth.extra.door === 'owner');
+  } catch {
+    return false;
+  }
+}
+
 function tokenDigest(token) {
   return crypto.createHash('sha256').update(Buffer.from(String(token), 'utf8')).digest('hex');
 }

@@ -156,8 +156,8 @@ Then point your MCP client at it:
 See **[DEPLOY.md](DEPLOY.md)** for the Railway walkthrough. Short version: deploy
 `src/http-remote.js`, set `PORT`, `PUBLIC_URL`, and `EMET_OAUTH_PASSPHRASE`, then
 set the admin password at `/owner/admin-password`. Creating it requires the connect
-passphrase, an owner Authorize token, or an owner session. Without one of those, the
-server returns 401 and writes nothing. If the password is already set, the server
+passphrase, an owner Authorize token, an owner session, or the one-time
+`EMET_ADMIN_SETUP_TOKEN`. Without one of those, the server returns 401 and writes nothing. If the password is already set, the server
 returns 409 and writes nothing. An unset `EMET_OAUTH_PASSPHRASE` is not proof and
 does not mint recovery codes. Add the resulting `https://<host>/mcp` URL as a custom
 connector and enter the connect passphrase on the connect page. The chooser, grants,
@@ -214,8 +214,14 @@ Three behaviours worth knowing:
   were available. A confident assistant with no memory and no warning is the worst outcome.
 
 What gets written: `bootstrap/IDENTITY.md` and `bootstrap/USER.md` in the document store, plus
-an entry in the `identity` layer. All three are read-back verified before setup reports
-success. Edit any of them later with `write_doc` — same versioning applies.
+an entry in the `identity` layer, plus each IN FORCE shipped template that the store does not
+already hold (`templates/TAGHANDOFF.md`, `templates/SESSIONDISPOSITION.md`, and the rest of
+that set, including `templates/INDEX.md`). The template bytes are the shipped file. A copy
+that already matches is left alone. A copy that differs is not overwritten. All of these are
+read-back verified before setup reports success. Edit the identity and user documents later
+with `write_doc`. The same versioning applies. An existing store is not filled by a deploy. The
+owner writes each missing template with `write_doc` of the exact shipped text, or an approved
+upgrade runs `seedInForceTemplates` on that store. DRAFT templates are not part of that fill.
 
 **The supporting tools**, which you should not normally need:
 
@@ -261,9 +267,15 @@ it should come back `ready` with your existing identity, not `setup_required`. I
 `setup_required`, one of the four variables above is wrong; **do not run the setup interview,
 which would write a new identity over your existing one.**
 
+## Upgrading to 0.3.10
+
+0.3.10 is a security and operations release. No stored-data migration. No new required setting. The first admin password at `/owner/admin-password` now needs the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. A bot can sign in with `Authorization: Bearer` and its full `emk_` key plus `X-EMET-Source`. The tags `owner` and `emet-console` are reserved for sub-keys. `GET /ready` checks MongoDB. Point a host healthcheck at `/ready` only after this version is live. `EMET_READY_REQUIRES_DB`, `EMET_READY_TIMEOUT_MS`, and `EMET_SHUTDOWN_GRACE_MS` are optional.
+
+ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
+
 ## Upgrading to 0.3.9
 
-0.3.9 is a docs and release-checklist revision. First-timer pages and the public site now describe the current 0.3.8 behavior. `docs/RELEASING.md` and `tests/release-content-audit.test.js` are the content-audit checklist and its automated check. Stored memory rows are not rewritten. No new setting is required.
+0.3.9 is a docs and release-checklist revision. First-timer pages and the public site now describe the current behavior. `docs/RELEASING.md` and `tests/release-content-audit.test.js` are the content-audit checklist and its automated check. Stored memory rows are not rewritten. No new setting is required.
 
 ISO 9001 7.5.3 / ISO 13485 4.2.5 document-control wording is unchanged.
 

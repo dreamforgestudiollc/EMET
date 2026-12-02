@@ -56,7 +56,7 @@ conversation instead.)
 
 1. **Sign in to MongoDB Atlas** — a browser window opens; create an account or sign in. Your AI waits.
 2. **Sign in to Railway** — same shape. If Railway asks for a card or a plan, that is between you and Railway; your AI will pause until you are through.
-3. **Set the admin password.** Open the `/owner/admin-password` page your AI gives you. Creating that password requires the connect passphrase, an owner Authorize token, or an owner session. Without one of those, the server returns 401 and writes nothing.
+3. **Set the admin password.** Open the `/owner/admin-password` page your AI gives you. Creating that password requires the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. Without one of those, the server returns 401 and writes nothing.
 4. **Add the connector in Claude.** Settings → Connectors → *Add custom connector* → paste the URL your AI gives you → enter the connect passphrase it gives you. Enable it in your conversation from the **+** menu. The chooser, grants, break-glass, and settings later ask for the admin password, not that passphrase.
 
 Then say **"initialize"**. Your AI will ask you a few questions about who it should be and who you are. That is the setup interview, and it is the part that turns a database into a memory.
@@ -261,6 +261,7 @@ its output anywhere** — it prints secrets in plaintext.
 
 ```
 curl https://<host>/health                                  → {"ok":true,"service":"emet","tools":N,...}
+curl https://<host>/ready                                   → {"ok":true,"service":"emet","db":"up"}
 curl https://<host>/.well-known/oauth-authorization-server  → OAuth metadata, not a 404
 ```
 
@@ -269,14 +270,16 @@ A 404 on the second means `PUBLIC_URL` is wrong. The connector URL is `https://<
 
 **Human moment 3.** After the remote server is up, tell the person to open
 `https://<host>/owner/admin-password` and set the admin password. Creating it requires
-the connect passphrase, an owner Authorize token, or an owner session. Without one of
-those, the server returns 401 and writes nothing. Do not type the admin password into
+the connect passphrase, an owner Authorize token, an owner session, or the one-time
+`EMET_ADMIN_SETUP_TOKEN`. Without one of those, the server returns 401 and writes nothing. Do not type the admin password into
 the chat. Keep it out of EMET documents.
 
 **Human moment 4.** Tell the person, exactly: *"Open Claude → Settings → Connectors → Add custom
 connector. Name: EMET. URL: `https://<host>/mcp`. Click connect. You will be sent to the
 connect page. Enter the connect passphrase I gave you; that passphrase is only for this
 page, not for the chooser. Then enable EMET in this conversation from the + menu and tell me."*
+
+That moment is path A in [DEPLOY.md](DEPLOY.md#connecting-clients). A bot does not use the passphrase. Each bot gets its own connector on path B of that page: `Authorization: Bearer` with that bot's `emk_` key, and `X-EMET-Source` with that bot's tag. Follow that page for the request, the chooser approval, and the claim. Do not type the key into chat.
 
 **Verify from the remote route:** `emet_status` with `probe: true` through the connector. Then the real
 test — `remember` something on one route and `recall` it on the other. If both see it, the
