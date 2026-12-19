@@ -967,6 +967,30 @@ testGroup('the 24 hour peak floor', () => {
     });
   });
 
+  test('each earlier revision is stored once in size_samples', async () => {
+    const { writeDoc, patchDoc } = await import('../src/tools.js');
+    const db = makeStore();
+    await withStore(db, async () => {
+      const id = 'threads/size-samples.md';
+      const first = 'A'.repeat(80);
+      const second = 'B'.repeat(90);
+      const third = 'C'.repeat(100);
+      await writeDoc(id, first, 'project-host', null, null, { session_id: 'sess-samples' });
+      assert.deepStrictEqual(db.doc(id).size_samples || [], []);
+      await patchDoc(id, first, second, 'project-host', null, null, {
+        reason: REASON, session_id: 'sess-samples'
+      });
+      assert.strictEqual((db.doc(id).size_samples || []).length, 1);
+      assert.strictEqual(db.doc(id).size_samples[0].size, first.length);
+      await patchDoc(id, second, third, 'project-host', null, null, {
+        reason: REASON, session_id: 'sess-samples'
+      });
+      const samples = db.doc(id).size_samples || [];
+      assert.strictEqual(samples.length, 2);
+      assert.deepStrictEqual(samples.map((sample) => sample.size), [first.length, second.length]);
+    });
+  });
+
   test('a large sample older than 24 hours does not count', async () => {
     const { writeDoc } = await import('../src/tools.js');
     const db = makeStore();

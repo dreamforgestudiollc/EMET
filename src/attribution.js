@@ -613,7 +613,7 @@ function refuseClientDecision(actor, { decision, selfTag, ownerOk, cosOk }) {
 /**
  * emet_client_approve. The owner acting as the owner, or the configured COS
  * on its own login tag, decides a pending client. A connection may deny only
- * the unapproved pending tag it queued (the owner, 2026-12-12, MB-58). That
+ * the unapproved pending tag it queued (the owner, 2026-12-12). That
  * withdraws the pending row and keeps the denial. It is not an approval.
  * Approve of its own tag stays refused. A tag already approved or already
  * denied is not a withdraw. A non-owner cannot approve or deny another

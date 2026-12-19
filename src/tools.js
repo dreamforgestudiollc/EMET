@@ -3672,7 +3672,6 @@ export async function writeDoc(doc_id, rawContent, updated_by = null, path_hint 
         , { code: 'EMET-DOC-026' });
       }
       const sizeSamples = peakWindow.sizeSamples;
-      if (prev) sizeSamples.push({ size: String(prev.content || '').length, at: prev.updated_at || new Date() });
       let tagHandoffWarnings = [];
       let rowOpeners = null;
       let conflictSettled = null;

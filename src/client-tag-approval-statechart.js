@@ -4,7 +4,7 @@
  *
  * Licensed under the MIT License - see LICENSE
  *
- * Client tag approval (MB-58). A connection may deny the unapproved pending
+ * Client tag approval. A connection may deny the unapproved pending
  * tag it queued. That withdraws the row and keeps the denial. The same
  * connection cannot approve it. Another client cannot decide it. The owner
  * can. Served on /statechart. The same picture is

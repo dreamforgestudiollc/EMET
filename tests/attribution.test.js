@@ -557,7 +557,7 @@ testGroup('WRITE_TOOLS matches the non-read-only tools', () => {
   });
 });
 
-testGroup('MB-58 a client may withdraw its own unapproved pending tag', () => {
+testGroup('a client may withdraw its own unapproved pending tag', () => {
   const queuer = (extra = {}) => ({
     personId: 'ada', ownerId: 'owner', clientId: 'client-a', grantId: 'g-a',
     transport: 'http', authenticated: true, sourceTag: 'ada-host', sourceBasis: 'login',

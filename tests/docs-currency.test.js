@@ -385,6 +385,36 @@ testGroup('hosted-deployment comments do not name the old host', () => {
   });
 });
 
+testGroup('0.5.0 docs name the current error views, paging, and settings', () => {
+  test('README and the errors feature page do not call emet_error_report owner-only without the client views', () => {
+    const readme = read('README.md');
+    const errors = read('docs/features/errors.md');
+    assert.equal(/owner-only `emet_error_report`/.test(readme), false);
+    assert.equal(/`emet_error_report` is owner-only and read-only/.test(readme), false);
+    assert.equal(/`emet_error_report` is owner-only and read-only/.test(errors), false);
+    for (const text of [readme, errors]) {
+      assert.ok(text.includes('view') && text.includes('summary') && text.includes('own'));
+      assert.match(text, /registered client/);
+    }
+    assert.ok(readme.includes('`view` `summary`'));
+    assert.ok(readme.includes('`view` `own`'));
+  });
+
+  test('README names history paging, the load id check, same-step supersede, and a pending-tag withdraw', () => {
+    const readme = read('README.md');
+    assert.ok(readme.includes('page.next_offset'));
+    assert.ok(readme.includes('page.has_more'));
+    assert.ok(readme.includes('page.total_versions'));
+    assert.ok(readme.includes('EMET-DOC-091'));
+    assert.ok(readme.includes('EMET_LOAD_ID_CHECK'));
+    assert.ok(readme.includes('EMET_SUPERSEDE_CHECK'));
+    assert.ok(readme.includes('unapproved pending tag'));
+    assert.ok(readme.includes('emet_client_approve'));
+    const stale = readme.replace('page.next_offset', 'page.offset_removed');
+    assert.equal(stale.includes('page.next_offset'), false);
+  });
+});
+
 testGroup('README relative markdown links are in the npm package', () => {
   function readmeLinks() {
     const text = read('README.md');

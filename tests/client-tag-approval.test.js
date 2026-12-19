@@ -1,5 +1,5 @@
 /**
- * Client tag approval (MB-58). Own deny withdraws an unapproved pending tag.
+ * Client tag approval. Own deny withdraws an unapproved pending tag.
  * Own approve stays EMET-TOOL-007. Another client cannot decide it.
  * The owner still can. The diagram matches the document and the model.
  */
@@ -27,7 +27,7 @@ function toolBody(result) {
   return JSON.parse(result.content[0].text);
 }
 
-console.log('\n=== client tag approval (MB-58) ===');
+console.log('\n=== client tag approval ===');
 
 testGroup('statechart', () => {
   test('the served diagram matches the document', () => {
@@ -92,9 +92,9 @@ testGroup('statechart', () => {
     assert.notStrictEqual(mutantParts.deny, realParts.deny);
   });
 
-  test('the MB-58 changelog does not promise a silent second deny', () => {
+  test('the withdraw changelog does not promise a silent second deny', () => {
     const log = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
-    const entries = log.split('\n').filter((line) => line.includes('MB-58'));
+    const entries = log.split('\n').filter((line) => line.includes('unapproved pending tag it queued'));
     assert.ok(entries.length >= 1);
     const text = entries.join('\n');
     assert.equal(/second deny[^.]*writes nothing/i.test(text), false);

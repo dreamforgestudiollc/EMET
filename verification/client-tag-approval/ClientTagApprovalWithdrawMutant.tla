@@ -1,5 +1,5 @@
 ----------------------- MODULE ClientTagApprovalWithdrawMutant ----------------------
-\* Client tag approval (MB-58).
+\* Client tag approval.
 \* A connection may deny only the unapproved pending tag it queued.
 \* That withdraws the pending row and keeps the denial.
 \* The same connection cannot approve its own tag.
