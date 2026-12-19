@@ -229,6 +229,11 @@
     "status": "active",
     "internal": false
   },
+  "EMET-AUTH-047": {
+    "summary": "The error summary is for a registered client",
+    "status": "active",
+    "internal": false
+  },
   "EMET-CFG-001": {
     "summary": "Database name must be a plain name",
     "status": "active",
@@ -869,6 +874,16 @@
     "status": "active",
     "internal": false
   },
+  "EMET-DOC-081": {
+    "summary": "limit is not a whole number of bytes",
+    "status": "active",
+    "internal": false
+  },
+  "EMET-DOC-082": {
+    "summary": "expected_sha256 is not text",
+    "status": "active",
+    "internal": false
+  },
   "EMET-DOC-084": {
     "summary": "Another tag's handoff, folder, or an unregistered credential",
     "status": "active",
@@ -901,6 +916,11 @@
   },
   "EMET-DOC-090": {
     "summary": "A condense grant must name this document",
+    "status": "active",
+    "internal": false
+  },
+  "EMET-DOC-091": {
+    "summary": "History list offset is not a retained revision index",
     "status": "active",
     "internal": false
   },
@@ -1119,6 +1139,11 @@
     "status": "active",
     "internal": false
   },
+  "EMET-INT-002": {
+    "summary": "Unhandled rejection on the stdio server",
+    "status": "active",
+    "internal": false
+  },
   "EMET-MEM-001": {
     "summary": "Unknown memory layer",
     "status": "active",
@@ -1284,6 +1309,11 @@
     "status": "active",
     "internal": false
   },
+  "EMET-MEM-036": {
+    "summary": "supersedes must name positive integer ids",
+    "status": "active",
+    "internal": false
+  },
   "EMET-PAGE-001": {
     "summary": "as_of must be an ISO date or unix seconds",
     "status": "active",
@@ -1411,6 +1441,11 @@
   },
   "EMET-SESS-014": {
     "summary": "A stranded sub-key session needs a new open",
+    "status": "active",
+    "internal": false
+  },
+  "EMET-SESS-015": {
+    "summary": "Startup load_id is missing, unknown, or stale",
     "status": "active",
     "internal": false
   },

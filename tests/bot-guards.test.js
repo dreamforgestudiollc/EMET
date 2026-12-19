@@ -265,12 +265,17 @@ testGroup('2. each bot in its own directory (bots/<tag>/ only)', () => {
       assert.ok(!own.isError, text(own).slice(0, 300));
     });
   });
-  test('a listed bot that is not in the registry still writes its own folder (the bots/ registry check is for non-bot tags)', () => withEnv({ EMET_SOURCE_TAGS: 'cli,bound-host,hub-bot' }, async () => {
+  test('a listed bot that is not in the registry still writes its own folder before the source-save cutoff (the bots/ registry check is for non-bot tags)', () => withEnv({ EMET_SOURCE_TAGS: 'cli,bound-host,hub-bot' }, async () => {
     const db = seeded();
-    const own = await go(db, 'patch_doc', { doc_id: `bots/${INTAKE}/notes.md`, old_str: 'Intake notes', new_str: 'Intake notes, own', source: INTAKE });
+    const before = new Date('2026-11-22T15:00:00.000Z');
+    const own = await go(db, 'patch_doc', { doc_id: `bots/${INTAKE}/notes.md`, old_str: 'Intake notes', new_str: 'Intake notes, own', source: INTAKE }, before);
     assert.ok(!own.isError, text(own).slice(0, 300));
-    const other = await go(db, 'write_doc', { doc_id: `bots/${TESTER}/notes.md`, content: '# x\n', source: INTAKE });
+    assert.ok(dataOf(own).warnings.some((w) => w.includes('2026-12-15')));
+    const other = await go(db, 'write_doc', { doc_id: `bots/${TESTER}/notes.md`, content: '# x\n', source: INTAKE }, before);
     assert.ok(other.isError && /own bots/.test(text(other)), text(other).slice(0, 300));
+    const late = await go(db, 'patch_doc', { doc_id: `bots/${INTAKE}/notes.md`, old_str: 'Intake notes, own', new_str: 'Intake notes, late', source: INTAKE }, new Date('2026-12-15T05:00:00.000Z'));
+    assert.ok(late.isError && /EMET-MEM-035|not registered/.test(text(late)), text(late).slice(0, 300));
+    assert.ok(db.doc(`bots/${INTAKE}/notes.md`).content.includes('Intake notes, own'));
   }));
   test('registry entries are trimmed: a spaced EMET_SOURCE_TAGS still admits its hosts (Tester nit M5d)', () => withEnv({ EMET_SOURCE_TAGS: ` cli , ${HOST} ,  ${HUB} ` }, async () => {
     const db = seeded();

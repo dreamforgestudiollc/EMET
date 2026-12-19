@@ -4,10 +4,11 @@
  *
  * Licensed under the MIT License - see LICENSE
  *
- * Owner-approved condense (EMET-DOC-025). The floor still refuses a write
- * that leaves a document under half the size this session first saw.
+ * Owner-approved condense (EMET-DOC-025 and EMET-DOC-026). The floors still
+ * refuse a write that leaves a document under half the size this session
+ * first saw, or under half its largest size in the last 24 hours.
  * The owner door, or a writer approval the owner has already granted, may pass
- * that floor when condense_approved is true and the reason is not empty.
+ * either floor when condense_approved is true and the reason is not empty.
  * A sub-key or a bot without that approval is still refused. The owner
  * password is not an approval for a bot. The prior revision stays in
  * documents_history.
@@ -150,8 +151,9 @@ function blocked(doc_id, kind) {
 }
 
 /**
- * The floor already decided this write is under half. `flag` is false when
- * the caller did not pass condense_approved true.
+ * The gate already decided this write is under the session floor or the
+ * 24 hour peak floor. `flag` is false when the caller did not pass
+ * condense_approved true.
  */
 export function decideCondense({ doc_id, actor, approval, presentedId, reason, archiveDoc, flag }) {
   if (flag !== true) return refused();
@@ -208,15 +210,40 @@ export async function resolveCondense(db, { doc_id, options, actor }) {
   });
 }
 
+/** Samples and the live body inside this window count toward the 24 hour peak. */
+export const CROSS_SESSION_FLOOR_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Below the session floor, an incomplete approval is EMET-DOC-090 here, before
- * the record-reason check. A plain refusal stays EMET-DOC-025 at the floor.
+ * Largest size stored in the last 24 hours. A sample older than the window
+ * does not count. The live body counts when that revision was written inside
+ * the window. The returned samples are what the next revision stores.
  */
-export async function condenseGate(db, { doc_id, prev, content, baseline, floorExempt, options, actor }) {
-  const below = !!(prev && !floorExempt && baseline > 0 && String(content || '').length * 2 < baseline);
-  if (!below) return { below: false, decision: null };
+export function crossSessionPeak(prev, nowMs = Date.now()) {
+  const recentSamples = (prev && Array.isArray(prev.size_samples) ? prev.size_samples : [])
+    .filter((s) => s && typeof s.size === 'number' && s.at && (nowMs - new Date(s.at).getTime()) <= CROSS_SESSION_FLOOR_MS);
+  let peak = 0;
+  for (const s of recentSamples) peak = Math.max(peak, s.size);
+  if (prev && prev.updated_at && (nowMs - new Date(prev.updated_at).getTime()) <= CROSS_SESSION_FLOOR_MS) {
+    peak = Math.max(peak, String(prev.content || '').length);
+  }
+  const sizeSamples = recentSamples.slice();
+  if (prev) sizeSamples.push({ size: String(prev.content || '').length, at: prev.updated_at || new Date() });
+  return { peak, sizeSamples };
+}
+
+/**
+ * Under the session floor or the 24 hour peak floor, an incomplete approval
+ * is EMET-DOC-090 here, before the record-reason check. A plain refusal stays
+ * EMET-DOC-025 or EMET-DOC-026 at the floor that applies. A write under
+ * neither floor does not look up an approval.
+ */
+export async function condenseGate(db, { doc_id, prev, content, baseline, peak, floorExempt, options, actor }) {
+  const length = String(content || '').length;
+  const sessionBelow = !!(prev && !floorExempt && baseline > 0 && length * 2 < baseline);
+  const peakBelow = !!(prev && !floorExempt && peak > 0 && length * 2 < peak);
+  if (!sessionBelow && !peakBelow) return { below: false, sessionBelow: false, peakBelow: false, decision: null };
   const decision = await resolveCondense(db, { doc_id, options, actor });
-  return { below: true, decision };
+  return { below: true, sessionBelow, peakBelow, decision };
 }
 
 export function assertRetainedPrior(kept, prev, doc_id) {

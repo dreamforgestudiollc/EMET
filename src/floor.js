@@ -119,6 +119,15 @@ export const FLOOR_REASSERTION = Object.freeze([
 /** Section keys in the order they are meant to be read. */
 export const FLOOR_SECTIONS = Object.freeze(Object.keys(FLOOR));
 
+const COMPACT_NOTE =
+  'The short form, for re-reading partway through a long session. Call without `compact` ' +
+  'for the whole floor. This is a cheap way to re-read it, not a mechanism that enforces it. ' +
+  'After a compaction or summary, and before a factual who, what, or whose answer, call this ' +
+  'compact form. Pass load_id to refresh a complete startup load. With no load_id, or one this ' +
+  'process does not have, this call issues a reload receipt. That receipt is not a startup page ' +
+  'load. emet_session_open still needs the load_id from emet_initialize. The lines are ' +
+  'FLOOR_REASSERTION in src/floor.js.';
+
 const GEM_ID = /^[a-z][a-z0-9-]{1,63}$/;
 
 /**
@@ -129,7 +138,9 @@ const GEM_ID = /^[a-z][a-z0-9-]{1,63}$/;
  * standing on, which matters most for the user who cannot audit the code.
  * `gem` reads one installed GEM's floor. Reading does not turn that GEM on.
  *
- * Read-only: no database, no clock. An unknown GEM is an error object, not a throw.
+ * Read-only: no database. The compact form does not by itself record a receipt.
+ * Dispatch calls attachFloorReceipt, which keeps that receipt in memory and
+ * does not write the store. An unknown GEM is an error object, not a throw.
  */
 export async function readFloor(options = {}) {
   const { compact, section, gem } = options || {};
@@ -141,9 +152,7 @@ export async function readFloor(options = {}) {
       form: 'compact',
       precedence: PRECEDENCE,
       floor: FLOOR_REASSERTION,
-      note:
-        'The short form, for re-reading partway through a long session. Call without `compact` ' +
-        'for the whole floor. This is a cheap way to re-read it, not a mechanism that enforces it.'
+      note: COMPACT_NOTE
     };
   }
 

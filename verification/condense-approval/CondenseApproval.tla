@@ -1,7 +1,11 @@
 ---- MODULE CondenseApproval ----
-\* Owner-approved condense of one document (EMET-DOC-025).
-\* The default write that shrinks a document below half is refused.
-\* A bot tag, including the hub tag, is refused on the
+\* Owner-approved condense of one document.
+\* Entry: a write under half the size this session first saw (the session
+\* floor, EMET-DOC-025) or under half the largest size in the last 24 hours
+\* (the peak floor, EMET-DOC-026). A write under neither floor is not this
+\* model. The approval decision is the same on both floors. No new state.
+\* The default write under either floor, with the flag off, is refused.
+\* A bot tag, including the hub and any hubbot-* tag, is refused on the
 \* owner password. That password is not an approval.
 \* A writer approval condenses only the document it names.
 \* The owner approves that named grant on the owner chooser. No access code is minted.

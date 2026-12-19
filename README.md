@@ -26,7 +26,7 @@ See also: [CHANGELOG](CHANGELOG.md) · [CONTRIBUTING](CONTRIBUTING.md) · [SECUR
 - **Per-client attribution and approvals.** Every write is attributed to the client that made it. A new client is read-limited until it is approved. The approval is recorded.
 - **Error codes and problem reports.** Every error carries a stable `EMET-<AREA>-<NNN>` code. An operational error log keeps 10,000 entries or 90 days, plus daily summaries. The owner-only `emet_error_report` returns the report and an email draft that you send yourself. See [Reporting a problem](#reporting-a-problem).
 - **verify-emet and the feature map.** `npm run verify` runs `scripts/verify-emet.mjs` from a checkout. It starts EMET in a temporary directory on the in-memory test database, with no `.env`, and drives every registered tool. A tool that needs a service a plain install does not have is reported as a gap. A run whose only problems are gaps exits 3. A failed tool exits 1. The map is [docs/features/README.md](docs/features/README.md).
-- **MIT.** Version 0.4.0. EMET is still 0.x: stored document shapes may change before 1.0. Pin a version if you depend on them.
+- **MIT.** Version 0.5.0. EMET is still 0.x: stored document shapes may change before 1.0. Pin a version if you depend on them.
 - **Roadmap.** What is proposed, planned, or a later phase is [docs/ROADMAP.md](docs/ROADMAP.md). An item there is not built unless it says so. Upcoming work is labeled Proposed, Planned, or Later phase. Discussion is in [GitHub issues](https://github.com/dreamforgestudiollc/EMET/issues).
 
 The store has one owner, and other people can join only through the optional Guest
@@ -667,12 +667,14 @@ removed a second document door in `setup.js`.
 
 Inside the door, in order:
 
-- **Secrets are masked before anything is stored or hashed** (`src/redact.js`): the literal
+- **Secrets are masked before anything is stored or hashed** (`src/redact.js`): the rules are `uri-credentials`, `bearer`, `jwt`, `sk-key`, `chooser-link`, `subkey`, and `key-value`. The literal
   values of secret-bearing environment variables (including `EMET_SUBKEY_PEPPER`), credentials inside URIs, bearer tokens, JWTs,
+  an `sk-` key of at least 16 characters after the prefix,
   and `key: value` pairs whose key names a secret become `*****`. The mask is visible on
   purpose, the receipt's `redacted` reports the number of spans **this write changed** (text
   already carrying the mask is left alone and not counted, so a read-modify-write of a document
   reports zero for the masks it already held), and the same scrubber wraps every rendered log line.
+- **A correction supersedes the old row in the same save.** Pass `supersedes` on `save_to_layer`. The old row stays stored and points at the new id. Nothing is deleted. The `parents_marked` receipt includes the first 80 characters of each marked parent row's content. The warn check needs `metadata.subject` and `metadata.claim`. A save with no `metadata.subject` is not checked.
 - **The source tag is decided here**, not by the caller over HTTP. Document, transcript, and
   memory writes use the tag bound at approval. On stdio it is the caller's exact registered
   tag, else the environment default marked `source_defaulted: true`, else `null` marked

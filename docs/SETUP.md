@@ -267,6 +267,12 @@ it should come back `ready` with your existing identity, not `setup_required`. I
 `setup_required`, one of the four variables above is wrong; **do not run the setup interview,
 which would write a new identity over your existing one.**
 
+## Upgrading to 0.5.0
+
+0.5.0 adds same-step supersede, an opt-in startup load id check, a redacted error summary, and a client withdraw of its own pending tag. No stored-data migration. No new required setting. `save_to_layer` accepts `supersedes`. `EMET_SUPERSEDE_CHECK` defaults to warn. `EMET_LOAD_ID_CHECK` stays off unless it is `warn` or `enforce`. `emet_error_report` accepts `view` `summary` or `own`. A connection may deny the unapproved pending tag it queued. An approved condense also passes the 24 hour peak floor (`EMET-DOC-026`). Charter text names ISO 9001:2015 clause 7.5.3 and ISO 13485:2016 clause 4.2.5.
+
+ISO 9001:2015 clause 7.5.3 / ISO 13485:2016 clause 4.2.5 document-control wording names the edition years. Stored memory rows are not rewritten.
+
 ## Upgrading to 0.4.0
 
 0.4.0 is a security and operations release. No stored-data migration. No new required setting. The first admin password at `/owner/admin-password` now needs the connect passphrase, an owner Authorize token, an owner session, or the one-time `EMET_ADMIN_SETUP_TOKEN`. A bot can sign in with `Authorization: Bearer` and its full `emk_` key plus `X-EMET-Source`. The tags `owner` and `emet-console` are reserved for sub-keys. `GET /ready` checks MongoDB. Point a host healthcheck at `/ready` only after this version is live. `EMET_READY_REQUIRES_DB`, `EMET_READY_TIMEOUT_MS`, and `EMET_SHUTDOWN_GRACE_MS` are optional.

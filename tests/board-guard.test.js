@@ -1,4 +1,6 @@
 process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://test';
+// The claimed-tag path refuses on 2026-12-15. These checks are about the board, so the path stays open.
+process.env.EMET_CLAIMED_TAG_KILL_DATE = '2099-01-01';
 /**
  * Board-guard checks. Sixteen cases, table and direct.
  */

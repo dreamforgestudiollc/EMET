@@ -77,7 +77,7 @@ Nothing is edited in place and nothing is deleted.
 
 - **The bot's handoff:** the next revision corrects it, with `supersedes`, and names the correction in its §4.
 - **Episodic entries** are events and are never revised: a correction is a later entry that says what it corrects. The entry sets `metadata.corrects` to the parent's id. The parent gains `corrected_by`. Its content stays, and it is not superseded. `revise_memory` refuses episodic.
-- **Semantic and procedural entries:** `revise_memory` writes a new entry that supersedes the old one; both stay readable.
+- **Semantic and procedural entries:** `revise_memory` writes a new entry that supersedes the old one; both stay readable. When you learn a correction, supersede the old record in the same step. `save_to_layer` with `supersedes` marks those current rows in that call. Pass `metadata.subject` and `metadata.claim`. The warn check needs both. A save with no `metadata.subject` is not checked. They stay stored. `EMET_SUPERSEDE_CHECK` defaults to warn and names a same-subject disagreement it does not replace. The warning does not block. `off`, `0`, `false`, and blank are quiet. Any other value falls back to warn.
 - **Transcripts:** `revise_transcript` writes a corrected part that points at the one it replaces.
 - **The roster:** a new revision with a §4 change-log row; a retired bot's row stays, marked RETIRED, and its handoff id is removed from `EMET_RECORD_DOCS` only when it will never write again.
 

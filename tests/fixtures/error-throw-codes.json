@@ -210,6 +210,11 @@
     "code": "EMET-AUTH-038"
   },
   {
+    "file": "error-summary.js",
+    "message": "throw new ValidationError('The error summary is for a registered client.')",
+    "code": "EMET-AUTH-047"
+  },
+  {
     "file": "gaps.js",
     "message": "throw new DatabaseError('MONGODB_URI is not set; cannot assess gaps.', 'emet_gaps')",
     "code": "EMET-DB-001"
@@ -645,6 +650,11 @@
     "code": "EMET-PROV-010"
   },
   {
+    "file": "reload-after-compaction.js",
+    "message": "throw new ValidationError('load_id', `${report.notice} Nothing was written.`)",
+    "code": "EMET-SESS-015"
+  },
+  {
     "file": "rune-dispatch.js",
     "message": "throw new ValidationError('client_sha256', 'client-reported sha256')",
     "code": "EMET-GEM-039"
@@ -985,6 +995,21 @@
     "code": "EMET-AUTH-045"
   },
   {
+    "file": "supersede-save.js",
+    "message": "throw new ValidationError( 'supersedes', 'metadata.supersedes must be a positive integer. Nothing was written.' )",
+    "code": "EMET-MEM-036"
+  },
+  {
+    "file": "supersede-save.js",
+    "message": "throw new ValidationError( 'supersedes', `${label} must be a positive integer. Nothing was written.` )",
+    "code": "EMET-MEM-036"
+  },
+  {
+    "file": "supersede-save.js",
+    "message": "throw new ValidationError( 'supersedes', `metadata.supersedes is ${metaId} and supersedes does not name it. Nothing was written.` )",
+    "code": "EMET-MEM-036"
+  },
+  {
     "file": "tools.js",
     "message": "throw new DatabaseError( 'Failed to get system status', 'emet_status' )",
     "code": "EMET-DB-017"
@@ -1221,6 +1246,11 @@
   },
   {
     "file": "tools.js",
+    "message": "throw new ValidationError('after_version', 'after_version is the whole-number version the previous page of this list ended on. Pass page.next_after_version, or omit it to start at the first retained revision.')",
+    "code": "EMET-DOC-006"
+  },
+  {
+    "file": "tools.js",
     "message": "throw new ValidationError('An AI cannot grant a writer. The owner decides on /owner/chooser with an owner session. Nothing was created.')",
     "code": "EMET-AUTH-043"
   },
@@ -1296,6 +1326,16 @@
   },
   {
     "file": "tools.js",
+    "message": "throw new ValidationError('expected_sha256', 'expected_sha256 is the hex digest an earlier page returned. A value that is not text is refused, and nothing was returned.')",
+    "code": "EMET-DOC-082"
+  },
+  {
+    "file": "tools.js",
+    "message": "throw new ValidationError('expected_sha256', `${doc_id} version ${version}: document changed - restart from offset 0. You read earlier pages of ${was}; this revision is now ${now}. ` + 'Pages of two digests are never joined, so nothing was returned. Call read_doc_history again with this version, offset 0, and no expected_sha256, ' + 'discard the pages you already have, and read every page of the revision now retained.')",
+    "code": "EMET-DOC-005"
+  },
+  {
+    "file": "tools.js",
     "message": "throw new ValidationError('expected_version', 'expected_version is the whole-number `version` an earlier page of this document returned.')",
     "code": "EMET-DOC-004"
   },
@@ -1306,8 +1346,18 @@
   },
   {
     "file": "tools.js",
+    "message": "throw new ValidationError('layer', 'Episodic revision is prohibited - events are immutable history. Save a new episodic entry instead. Nothing was written.')",
+    "code": "EMET-MEM-010"
+  },
+  {
+    "file": "tools.js",
     "message": "throw new ValidationError('layer', 'Episodic revision is prohibited - events are immutable history. Save a new episodic entry instead.')",
     "code": "EMET-MEM-010"
+  },
+  {
+    "file": "tools.js",
+    "message": "throw new ValidationError('limit', 'limit is a whole number of bytes, zero or greater. Zero returns the whole result. A negative number, NaN, or a value that is not a number is refused, and nothing was returned.')",
+    "code": "EMET-DOC-081"
   },
   {
     "file": "tools.js",
@@ -1328,6 +1378,21 @@
     "file": "tools.js",
     "message": "throw new ValidationError('new_str must be a string (empty string allowed = delete)')",
     "code": "EMET-DOC-058"
+  },
+  {
+    "file": "tools.js",
+    "message": "throw new ValidationError('offset', 'offset is a whole number of retained revisions, zero or greater, when no version is given. Zero starts at the first retained revision. A negative number, NaN, or a value that is not a number is refused, and nothing was returned.')",
+    "code": "EMET-DOC-091"
+  },
+  {
+    "file": "tools.js",
+    "message": "throw new ValidationError('offset', 'Pass offset or after_version, not both. offset is a revision index into the retained list. after_version is the version the previous page ended on. Nothing was returned.')",
+    "code": "EMET-DOC-091"
+  },
+  {
+    "file": "tools.js",
+    "message": "throw new ValidationError('offset', `${doc_id}: offset ${listOffset} is past the retained list (${rows.length} ${noun}). Nothing was returned.`)",
+    "code": "EMET-DOC-091"
   },
   {
     "file": "tools.js",
@@ -1548,6 +1613,16 @@
     "file": "tools.js",
     "message": "throw new ValidationError('subkey', e.message)",
     "code": "EMET-AUTH-028"
+  },
+  {
+    "file": "tools.js",
+    "message": "throw new ValidationError('supersedes', `Entry ${id} is already superseded by ${replaced} - revise the CURRENT entry, not the archived one. Nothing was written.`)",
+    "code": "EMET-MEM-013"
+  },
+  {
+    "file": "tools.js",
+    "message": "throw new ValidationError('supersedes', `No entry with id ${id} in layer '${targetLayer}'. Nothing was written.`)",
+    "code": "EMET-MEM-012"
   },
   {
     "file": "tools.js",

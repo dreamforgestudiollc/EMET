@@ -52,6 +52,7 @@ Internal codes are raised inside a check that catches them before a caller sees 
 | EMET-AUTH-044 | A bound login cannot stamp another tag | active |
 | EMET-AUTH-045 | The previous bound-door spelling is refused for a new choice | active |
 | EMET-AUTH-046 | A key sign-in was refused | active |
+| EMET-AUTH-047 | The error summary is for a registered client | active |
 | EMET-CFG-001 | Database name must be a plain name | active, internal |
 | EMET-CFG-002 | Collection prefix must be a plain name | active, internal |
 | EMET-CFG-004 | Hosted setup cannot turn sub-keys on from here | active |
@@ -180,6 +181,8 @@ Internal codes are raised inside a check that catches them before a caller sees 
 | EMET-DOC-078 | Commit reason does not match the stage | active |
 | EMET-DOC-079 | This call's source does not match the stage | active |
 | EMET-DOC-080 | This call's session does not match the stage | active |
+| EMET-DOC-081 | limit is not a whole number of bytes | active |
+| EMET-DOC-082 | expected_sha256 is not text | active |
 | EMET-DOC-084 | Another tag's handoff, folder, or an unregistered credential | active |
 | EMET-DOC-085 | A credential changed a board row it did not open | active |
 | EMET-DOC-086 | A reserved, malformed, or person-equal handoff id | active |
@@ -187,6 +190,7 @@ Internal codes are raised inside a check that catches them before a caller sees 
 | EMET-DOC-088 | A declared session tag is not the credential | active |
 | EMET-DOC-089 | Requested revision is already in force | active |
 | EMET-DOC-090 | A condense grant must name this document | active |
+| EMET-DOC-091 | History list offset is not a retained revision index | active |
 | EMET-GEM-001 | Read-back found no document | active |
 | EMET-GEM-002 | Read-back content digest differs | active |
 | EMET-GEM-003 | Read-back version differs | active |
@@ -230,6 +234,7 @@ Internal codes are raised inside a check that catches them before a caller sees 
 | EMET-GEM-041 | Served rune has no hash pin | active |
 | EMET-GEM-042 | GEM socket failed closed | active |
 | EMET-INT-001 | Unclassified internal error | active |
+| EMET-INT-002 | Unhandled rejection on the stdio server | active |
 | EMET-MEM-001 | Unknown memory layer | active |
 | EMET-MEM-002 | Unknown importance bucket | active |
 | EMET-MEM-003 | Unknown importance bucket name | active |
@@ -263,6 +268,7 @@ Internal codes are raised inside a check that catches them before a caller sees 
 | EMET-MEM-032 | Corpus name is not recognised | active |
 | EMET-MEM-034 | Only a ready payload can be abridged | active |
 | EMET-MEM-035 | An unregistered source cannot save after the cutoff | active |
+| EMET-MEM-036 | supersedes must name positive integer ids | active |
 | EMET-PAGE-001 | as_of must be an ISO date or unix seconds | active |
 | EMET-PAGE-002 | Only the owner can create or edit an area document | active |
 | EMET-PAGE-003 | Only the owner can read topic pages | active |
@@ -289,6 +295,7 @@ Internal codes are raised inside a check that catches them before a caller sees 
 | EMET-SESS-006 | Session close was blocked | active |
 | EMET-SESS-007 | Session close escalated | active |
 | EMET-SESS-014 | A stranded sub-key session needs a new open | active |
+| EMET-SESS-015 | Startup load_id is missing, unknown, or stale | active |
 | EMET-TOOL-001 | A tool has no annotation entry | active, internal |
 | EMET-TOOL-002 | A source tag is required | active |
 | EMET-TOOL-003 | A source tag is required and none are registered | active |

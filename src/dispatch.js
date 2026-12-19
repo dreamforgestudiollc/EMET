@@ -225,7 +225,15 @@ export async function dispatchTool(name, args, ctx) {
         ...(block ? { session_graph: block } : {})
       });
     }
+    let loadIdReport = null;
+    {
+      const { prepareLoadIdCheck } = await import('./reload-after-compaction.js');
+      loadIdReport = await prepareLoadIdCheck(name, args, now, dbManager);
+    }
     const ok = async (data) => {
+      if (loadIdReport && data && typeof data === 'object' && !Array.isArray(data)) {
+        data.load_id_check = loadIdReport;
+      }
       try {
         const { attachReloadReport } = await import('./reload-after-compaction.js');
         await attachReloadReport(name, args, data, now, dbManager);
@@ -251,7 +259,9 @@ export async function dispatchTool(name, args, ctx) {
         }
       }
       if (name === 'emet_session_close' && graph) return recordClose(data);
-      if (graph || name === 'emet_session_open') {
+      if (name === 'emet_session_open') {
+        await sg.graphAfter(name, args, data, dbManager, logger, now);
+      } else if (graph) {
         sg.graphAfter(name, args, data, dbManager, logger, now); // never throws; not awaited
       }
       return finish(data);
@@ -369,7 +379,10 @@ export async function dispatchTool(name, args, ctx) {
           throw e;
         }
       }
-      case 'emet_floor':             return ok(await readFloor(args));
+      case 'emet_floor': {
+        const { attachFloorReceipt } = await import('./reload-after-compaction.js');
+        return ok(attachFloorReceipt(await readFloor(args), args && args.load_id));
+      }
       case 'recall':                 return ok(await recallMemories(dbManager, args.query, args.layer || null, args.limit || 10, logger, AuditOperation, { history: args.history === true, order: args.order }));
       case 'query_layer':            return ok(await queryLayer(dbManager, args.layer, args.options || {}, logger, AuditOperation));
       case 'emet_status': {
@@ -447,27 +460,27 @@ export async function dispatchTool(name, args, ctx) {
         }
         return ok(status);
       }
-      case 'save_to_layer':          return ok(await saveMemory(dbManager, args.content, args.layer, args.metadata || {}, logger, AuditOperation, { session_id: args.session_id }));
-      case 'revise_memory':          return ok(await reviseMemory(dbManager, args.layer, args.target_id, args.content, args.metadata || {}, logger));
+      case 'save_to_layer':          return ok(await saveMemory(dbManager, args.content, args.layer, args.metadata || {}, logger, AuditOperation, { session_id: args.session_id, now: gateNow, supersedes: args.supersedes }));
+      case 'revise_memory':          return ok(await reviseMemory(dbManager, args.layer, args.target_id, args.content, args.metadata || {}, logger, { now: gateNow }));
       case 'query_transcripts':      return ok(await queryTranscripts(args.timestamp_start, args.timestamp_end, args.session_id || null, args.limit || 50, logger));
       case 'revise_transcript':      return ok(await reviseTranscript(args.session_id, args.exchanges, args.reason, args.session_start || null, args.session_end || null, requireRegisteredSource(sourceOf(args), name, true), logger));
       case 'save_transcript':        return ok(await saveTranscript(args.session_id, args.session_start, args.session_end || null, args.exchanges || null, requireRegisteredSource(sourceOf(args), name), logger));
       case 'emet_session_open':      return ok(await sessionOpen(args, logger, dbManager, now));
       case 'emet_transcript_append': return ok(await transcriptAppend({ ...args, channel: requireRegisteredSource(sourceOf(args), name) }, logger));
       case 'read_doc':               return ok(await readDoc(args.doc_id, logger, { offset: args.offset ?? 0, limit: args.limit ?? READ_DOC_PAGE_DEFAULT, expected_version: args.expected_version, expected_sha256: args.expected_sha256 }));
-      case 'read_doc_history':       return ok(await readDocHistory(args.doc_id, args.version ?? null, logger));
-      case 'write_doc':              return ok(await writeDoc(args.doc_id, args.content, sourceOf(args), null, logger, { supersedes: args.supersedes ?? null, reason: args.reason || null, session_id: args.session_id || null }));
-      case 'write_doc_begin':        return ok(await beginStagedDoc({ doc_id: args.doc_id, source: sourceOf(args), session_id: args.session_id || null, supersedes: args.supersedes ?? null, reason: args.reason || null }, logger, now));
+      case 'read_doc_history':       return ok(await readDocHistory(args.doc_id, args.version ?? null, logger, { offset: args.offset, limit: args.limit ?? READ_DOC_PAGE_DEFAULT, after_version: args.after_version, expected_sha256: args.expected_sha256 }));
+      case 'write_doc':              return ok(await writeDoc(args.doc_id, args.content, sourceOf(args), null, logger, { supersedes: args.supersedes ?? null, reason: args.reason || null, session_id: args.session_id || null, now: gateNow, ...condenseToolFields(args) }));
+      case 'write_doc_begin':        return ok(await beginStagedDoc({ doc_id: args.doc_id, source: sourceOf(args), session_id: args.session_id || null, supersedes: args.supersedes ?? null, reason: args.reason || null }, logger, gateNow));
       case 'write_doc_append':       return ok(await appendStagedChunk({ stage_id: args.stage_id, part: args.part, chunk: args.chunk, source: sourceOf(args), session_id: args.session_id || null }, logger, now));
-      case 'write_doc_commit':       return ok(await commitStagedDoc({ stage_id: args.stage_id, doc_id: args.doc_id, sha256: args.sha256, part_count: args.part_count, source: sourceOf(args), session_id: args.session_id || null, supersedes: args.supersedes ?? null, reason: args.reason || null }, logger, now));
+      case 'write_doc_commit':       return ok(await commitStagedDoc({ stage_id: args.stage_id, doc_id: args.doc_id, sha256: args.sha256, part_count: args.part_count, source: sourceOf(args), session_id: args.session_id || null, supersedes: args.supersedes ?? null, reason: args.reason || null, ...condenseToolFields(args) }, logger, gateNow));
       case 'write_doc_abort':        return ok(await abortStagedDoc({ stage_id: args.stage_id, source: sourceOf(args), session_id: args.session_id || null }, logger, now));
       case 'list_docs':              return ok(await listDocs(args.prefix || null, logger, args.include_retired === true));
-      case 'retire_doc':             return ok(await retireDoc(args.doc_id, args.reason || null, sourceOf(args), logger, { session_id: args.session_id || null }));
-      case 'rename_doc':             return ok(await renameDoc(args.old_id, args.new_id, sourceOf(args), logger, args.reason || null, { session_id: args.session_id || null }));
-      case 'restore_doc':            return ok(await restoreDoc(args.doc_id, args.version, sourceOf(args), logger, args.reason || null, { session_id: args.session_id || null }));
+      case 'retire_doc':             return ok(await retireDoc(args.doc_id, args.reason || null, sourceOf(args), logger, { session_id: args.session_id || null, now: gateNow }));
+      case 'rename_doc':             return ok(await renameDoc(args.old_id, args.new_id, sourceOf(args), logger, args.reason || null, { session_id: args.session_id || null, now: gateNow }));
+      case 'restore_doc':            return ok(await restoreDoc(args.doc_id, args.version, sourceOf(args), logger, args.reason || null, { session_id: args.session_id || null, now: gateNow }));
       case 'validate_doc':           return ok(await validateDoc({ doc_id: args.doc_id || null, content: args.content || null, template_id: args.template_id || null }, logger));
-      case 'accept_nonconformance':  return ok(await acceptNonconformance(args.doc_id, args.reason, sourceOf(args), logger, { session_id: args.session_id || null }));
-      case 'patch_doc':              return ok(await patchDoc(args.doc_id, args.old_str, args.new_str, sourceOf(args), args.expected_version ?? null, logger, { reason: args.reason || null, origin: args.origin || null, edits: args.edits || null, session_id: args.session_id || null }));
+      case 'accept_nonconformance':  return ok(await acceptNonconformance(args.doc_id, args.reason, sourceOf(args), logger, { session_id: args.session_id || null, now: gateNow }));
+      case 'patch_doc':              return ok(await patchDoc(args.doc_id, args.old_str, args.new_str, sourceOf(args), args.expected_version ?? null, logger, { reason: args.reason || null, origin: args.origin || null, edits: args.edits || null, session_id: args.session_id || null, now: gateNow, ...condenseToolFields(args) }));
       case 'corpus_recall':          return ok(await corpusRecall(args.query, args.corpus || null, args.limit || 5, logger));
       case 'semantic_recall':        return ok(await semanticRecall(args.query, args.layer || null, args.limit || 10, logger, { history: args.history === true }, dbManager));
       case 'emet_invite_create':     return ok(await inviteCreate(dbManager, args, logger));

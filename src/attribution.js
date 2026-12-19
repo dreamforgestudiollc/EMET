@@ -18,7 +18,9 @@
  *  consent (the owner approved that at the consent page). The first write by
  *  any other tag is refused (read-limited) and queued in the approvals
  *  record `emet/CLIENT_APPROVALS.md` with who connected, the declared name,
- *  client_id and what it tried to write. The flag is routed:
+ *  client_id and what it tried to write. The connection that queued an
+ *  unapproved pending tag may deny that tag. That withdraws it and keeps the
+ *  denial. The same connection cannot approve it. The flag is routed:
  *    - to the chief-of-staff bot when EMET_COS_TAG is set (it sees the queue
  *      in emet_initialize / emet_status and approves with emet_client_approve);
  *    - to the owner directly when no COS is configured (single-instance users:
@@ -429,11 +431,15 @@ export async function preflight(ctx, actor, args, toolName) {
     throw refusal(`this client is remembered under several tags (${remembered.join(', ')}); pass "source" with yours. Nothing was written.`);
   }
   if (declared && declared !== bound && remembered.length && !remembered.includes(declared) && !registry.includes(declared)) {
-    // A different tag than the remembered one: a rename, which needs the owner.
+    // A different tag than the remembered one. A free tag is queued as a rename.
+    // A tag already approved or denied is not queued, and the refusal does not
+    // say that rename is waiting for approval.
     actor.declaredTag = declared; actor.sourceBasis = 'declared'; actor.effectiveTag = declared; actor.approvalState = 'rename_pending';
     if (isWrite) {
       await mutateApprovals(deps, (d) => {
-        if (d.pending[declared]) return false;
+        // A tag already pending, approved, or denied is not queued again.
+        // Pending must not sit beside an approval or a denial.
+        if (d.pending[declared] || d.approved[declared] || d.denied[declared]) return false;
         d.pending[declared] = {
           kind: 'rename', rename_from: remembered, first_seen: now.toISOString(), declared_name: declared, basis: 'declared',
           client_id: actor.clientId || null, grant_id: actor.grantId || null, person_id: actor.personId || null, login_tag: bound,
@@ -441,8 +447,29 @@ export async function preflight(ctx, actor, args, toolName) {
         };
         return true;
       });
+      const queued = await loadApprovals(deps);
+      const record = queued.data || {};
+      const rememberedAs = remembered.map((t) => `"${t}"`).join(', ');
+      if (record.approved && record.approved[declared]) {
+        const row = record.approved[declared];
+        const holder = (row && (row.client_id || (row.request && row.request.client_id))) || null;
+        const otherClient = !!(holder && actor.clientId && holder !== actor.clientId);
+        const which = otherClient
+          ? `"${declared}" belongs to another client and is already approved.`
+          : `"${declared}" is already approved.`;
+        throw refusal(
+          `this client is remembered as ${rememberedAs}; ${which} Nothing was queued. Use your remembered tag. Nothing was written.`,
+          chooserBinding({ kind: 'rename_pending', grantId: actor.grantId, tag: declared, door: actor.door })
+        );
+      }
+      if (record.denied && record.denied[declared]) {
+        throw refusal(
+          `"${declared}" was denied as a client on this store; it may read only. Nothing was written.`,
+          chooserBinding({ kind: 'deny', grantId: actor.grantId, tag: declared, door: actor.door })
+        );
+      }
       throw refusal(
-        `this client is remembered as ${remembered.map((t) => `"${t}"`).join(', ')}; "${declared}" is a rename and waits for ${cosTag() ? `the chief of staff (${cosTag()})` : 'the owner'} to approve it. Use your remembered tag. Nothing was written.`,
+        `this client is remembered as ${rememberedAs}; "${declared}" is a rename and waits for ${cosTag() ? `the chief of staff (${cosTag()})` : 'the owner'} to approve it. Use your remembered tag. Nothing was written.`,
         chooserBinding({ kind: 'rename_pending', grantId: actor.grantId, tag: declared, door: actor.door })
       );
     }
@@ -559,68 +586,109 @@ export function approvalsView(data, actor, ownerId) {
   return { routed_to: cos || 'owner', pending, approve_with: 'emet_client_approve {"tag": "<tag>", "decision": "approve"|"deny"}' };
 }
 
+/** The pending row this connection queued. Same client_id only. A shared grant is not enough. */
+function queuedByClient(actor, row) {
+  if (!actor || !row) return false;
+  const cid = actor.clientId || null;
+  return !!cid && !!row.client_id && row.client_id === cid;
+}
+
+/** Own deny applies only while the tag is pending and not already approved or denied. */
+function ownUnapprovedPending(actor, data, tag) {
+  if (!data || !data.pending || !data.pending[tag]) return false;
+  if (data.approved && data.approved[tag]) return false;
+  if (data.denied && data.denied[tag]) return false;
+  return queuedByClient(actor, data.pending[tag]);
+}
+
+/** Owner, chief of staff, and AI-writer refusals. One check for the preflight and the compare-and-set. */
+function refuseClientDecision(actor, { decision, selfTag, ownerOk, cosOk }) {
+  if (selfTag) throw refusal('emet_client_approve: a client may not decide its own approval. Nothing was changed.');
+  if (!(ownerOk || cosOk)) throw refusal(`emet_client_approve: only the owner${cosTag() ? ` or the chief of staff (${cosTag()})` : ''} may decide new clients. Nothing was changed.`);
+  if (isOwlIdentity(actor)) throw refusal('emet_client_approve: the owl MCP clone account was retired by R6 and cannot approve. the owner decides a new writer on /owner/chooser. Nothing was changed.');
+  const aiGrant = decision === 'approve' && !(actor && actor.ownerSession === true) && (isMasterBlasterActor(actor) || cosOk);
+  if (aiGrant) throw refusal('emet_client_approve: an AI cannot grant a writer. The hub login prepares a request. the owner decides it on /owner/chooser. Nothing was changed.');
+}
+
 /**
- * emet_client_approve. Only the owner acting as the owner, or the configured
- * COS on its own login tag; never the client deciding itself (Tester 1).
- * Idempotent: the same decision again writes nothing (Tester 2).
+ * emet_client_approve. The owner acting as the owner, or the configured COS
+ * on its own login tag, decides a pending client. A connection may deny only
+ * the unapproved pending tag it queued (the owner, 2026-12-12, MB-58). That
+ * withdraws the pending row and keeps the denial. It is not an approval.
+ * Approve of its own tag stays refused. A tag already approved or already
+ * denied is not a withdraw. A non-owner cannot approve or deny another
+ * client's pending tag. The same owner decision again writes nothing.
  */
 export async function clientApprove(deps, actor, ownerId, { tag, decision, reason, as, from } = {}, _registry = [], now = new Date()) {
   const t = typeof tag === 'string' ? tag.trim() : '';
   if (!t) throw refusal('emet_client_approve: pass "tag", the pending client to decide. Nothing was changed.');
   if (decision !== 'approve' && decision !== 'deny') throw refusal('emet_client_approve: "decision" must be "approve" or "deny". Nothing was changed.');
   const me = actor && (actor.effectiveTag || actor.sourceTag) || null;
-  if (actor && actor.transport === 'http' && me === t) throw refusal('emet_client_approve: a client may not decide its own approval. Nothing was changed.');
+  const selfTag = !!(actor && actor.transport === 'http' && me === t);
+  let ownWithdraw = false;
+  if (decision === 'deny' && deps) {
+    try {
+      const cur = await loadApprovals(deps);
+      if (ownUnapprovedPending(actor, cur && !cur.broken && cur.data, t)) ownWithdraw = true;
+    } catch {
+      ownWithdraw = false;
+    }
+  }
   const ownerOk = actorIsOwner(actor, ownerId);
   const cosOk = actorIsCos(actor);
-  if (!(ownerOk || cosOk)) throw refusal(`emet_client_approve: only the owner${cosTag() ? ` or the chief of staff (${cosTag()})` : ''} may decide new clients. Nothing was changed.`);
-  if (isOwlIdentity(actor)) throw refusal('emet_client_approve: the owl MCP clone account was retired by R6 and cannot approve. the owner decides a new writer on /owner/chooser. Nothing was changed.');
-  if (decision === 'approve' && isMasterBlasterActor(actor) && !(actor && actor.ownerSession === true)) {
-    throw refusal('emet_client_approve: an AI cannot grant a writer. The hub login prepares a request. the owner decides it on /owner/chooser. Nothing was changed.');
+  const gate = { decision, selfTag, ownerOk, cosOk };
+  if (!ownWithdraw) {
+    refuseClientDecision(actor, gate);
+    if (setting('SUBKEYS') === '1') {
+      const { decideSubkeyIfPending } = await import('./subkeys.js');
+      const decided = await decideSubkeyIfPending(deps, actor, ownerId, { tag: t, decision, reason }, now);
+      if (decided) return decided;
+    }
   }
-  if (decision === 'approve' && cosOk && !(actor && actor.ownerSession === true)) {
-    throw refusal('emet_client_approve: an AI cannot grant a writer. The hub login prepares a request. the owner decides it on /owner/chooser. Nothing was changed.');
-  }
-  if (setting('SUBKEYS') === '1') {
-    const { decideSubkeyIfPending } = await import('./subkeys.js');
-    const decided = await decideSubkeyIfPending(deps, actor, ownerId, { tag: t, decision, reason }, now);
-    if (decided) return decided;
-  }
-  const by = ownerOk ? `owner (${actor && actor.personId || 'local'})` : `cos ${cosTag()}`;
   let result = null;
   await mutateApprovals(deps, (d) => {
-    // Tester round 3: whatever path made the caller "owner" or "COS", it may never
-    // decide a request that its own connection queued (same client_id or same
-    // grant), nor a tag equal to its own. A bot on a shared login that omits
-    // `source` looks like the login; this catches it.
-    const req = d.pending[t] || (d.approved[t] && d.approved[t].request) || (d.denied[t] && d.denied[t].request) || null;
-    if (actor && actor.transport === 'http' && req) {
-      const sameClient = !!req.client_id && req.client_id === (actor.clientId || null);
-      const sameGrant = !!req.grant_id && req.grant_id === (actor.grantId || null);
-      if (sameClient || sameGrant) throw refusal('emet_client_approve: this connection queued the request for "' + t + '", so it may not decide it. Decide from another client. Nothing was changed.');
+    const pending = d.pending[t] || null;
+    const ownPending = decision === 'deny' && ownUnapprovedPending(actor, d, t);
+    if (!ownPending) {
+      refuseClientDecision(actor, gate);
+      // Tester round 3: whatever path made the caller "owner" or "COS", it may never
+      // approve a request that its own connection queued (same client_id or same
+      // grant), nor deny one it did not queue. A bot on a shared login that omits
+      // `source` looks like the login; this catches it. Deny of its own unapproved
+      // pending tag is the withdraw above and does not reach this check.
+      const req = pending || (d.approved[t] && d.approved[t].request) || (d.denied[t] && d.denied[t].request) || null;
+      if (actor && actor.transport === 'http' && req) {
+        const sameClient = !!req.client_id && req.client_id === (actor.clientId || null);
+        const sameGrant = !!req.grant_id && req.grant_id === (actor.grantId || null);
+        if (sameClient || sameGrant) throw refusal('emet_client_approve: this connection queued the request for "' + t + '", so it may not decide it. Decide from another client. Nothing was changed.');
+      }
     }
     // Tester delta M2: a client_id that already has approved tags needs an explicit
     // `as` ('add' keeps every sibling, 'rename' retires one named tag).
-    const cidReq = (d.pending[t] && d.pending[t].client_id) || null;
+    const cidReq = (pending && pending.client_id) || null;
     const siblings = decision === 'approve' && cidReq ? rememberedFor(d, cidReq).filter((x) => x !== t) : [];
     let retireFrom = null;
-    if (siblings.length && !(d.approved[t] && !d.pending[t])) {
+    if (siblings.length && !(d.approved[t] && !pending)) {
       if (as !== 'add' && as !== 'rename') throw refusal(`emet_client_approve: client ${cidReq} already has approved tags (${siblings.join(', ')}). Pass "as": "add" to keep them and add "${t}", or "as": "rename" to replace one. Nothing was changed.`);
       if (as === 'rename') {
         retireFrom = siblings.length === 1 ? siblings[0] : (typeof from === 'string' && siblings.includes(from.trim()) ? from.trim() : null);
         if (!retireFrom) throw refusal(`emet_client_approve: client ${cidReq} has several approved tags (${siblings.join(', ')}); a rename must name the one it replaces with "from". Nothing was changed.`);
       }
     }
+    const by = ownPending
+      ? `self-withdraw (${actor.clientId})`
+      : (ownerOk ? `owner (${actor && actor.personId || 'local'})` : `cos ${cosTag()}`);
     const into = decision === 'approve' ? d.approved : d.denied;
     const other = decision === 'approve' ? d.denied : d.approved;
-    if (into[t] && !d.pending[t]) { result = { tag: t, decision, by: into[t].by, at: into[t].at, unchanged: true }; return false; }
-    const pend = d.pending[t] || (other[t] && other[t].request) || null;
+    if (into[t] && !pending) { result = { tag: t, decision, by: into[t].by, at: into[t].at, unchanged: true }; return false; }
+    const pend = pending || (other[t] && other[t].request) || null;
     delete d.pending[t];
     delete other[t];
     into[t] = { by, at: now.toISOString(), reason: reason || null, ...(pend ? { request: pend } : {}) };
     if (decision === 'approve' && pend && pend.client_id) {
       remember(d, pend.client_id, t, { declared_name: pend.declared_name || t, basis: pend.basis || null, at: into[t].at, renamed_from: retireFrom });
     }
-    result = { tag: t, decision, by, at: into[t].at };
+    result = { tag: t, decision, by, at: into[t].at, ...(ownPending ? { withdrawn: true } : {}) };
     return true;
   });
   return result;

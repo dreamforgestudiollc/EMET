@@ -24,7 +24,7 @@ The practice was first called Guardrails & Rails. It was renamed Guardrails & Mo
 
 A monorail car straddles its beam: it can't derail, and it can't leave the track.
 
-The board is a guardrail with no write door. The server provisions it. After that the only change is an edit with a reason, and a change that leaves any document under half the size it had when this session first touched it is refused. The owner door can write a shorter revision when the call passes `condense_approved` and a reason. A bot still cannot, unless the owner has already granted that writer. The prior revision stays. A monorail does have switches, but they belong to the track. A section of the beam moves, and the system throws it, not the car. The car runs from station to station, and its doors open only when it's stopped at a station.
+The board is a guardrail with no write door. The server provisions it. After that the only change is an edit with a reason, and a change that leaves any document under half the size it had when this session first touched it, or under half of its largest size in the last 24 hours, is refused. The owner door can write that revision when the call passes `condense_approved` and a reason, and that same grant covers both floors. A bot still cannot, unless the owner has already granted that writer. The prior revision stays. A monorail does have switches, but they belong to the track. A section of the beam moves, and the system throws it, not the car. The car runs from station to station, and its doors open only when it's stopped at a station.
 
 - **The stations** are the processing spaces: a workshop, a kitchen, a study. The AI steps out at each one and works freely inside the guardrails.
 - **The beam** is the protocol order: open, work, record, board, handoff, close.
@@ -95,6 +95,10 @@ Every check the monorail makes (ok, refuse, unknown; `would_refuse` and `late` i
 **One process only** (2026-10-03). The record of which startup pages were fetched, which the `startup_pages` gate reads and the late pairing uses, is held in the memory of the one server process that served them. Pages served by another instance are not on it, so this gate assumes EMET runs as a single process; with several instances it could refuse an open whose pages were fetched from another instance. A restart, or 60 minutes without a page of that load being served (its own lifetime; the cache of startup payloads still keeps them 10 minutes), clears it, and a load with no record is refused with the way back (a fresh `emet_initialize {}`), so after a restart or a long pause before the open every host fetches its startup again, once. Pages are never taken as checked when they were not.
 
 **How to read them:** each flagged row is either a real skipped step that was refused (the monorail working) or a gate that is wrong (fix the gate).
+
+## The error log door
+
+The operational error log is not a memory and not a controlled document. The owner report stays owner-only. A registered client may read a redacted summary, and the entries whose stored caller tag is that client's tag. The summary is an allowlist: code, count, tool, first seen, last seen, and the day. The tool value is a registered tool name, including the sub-key tools, or unknown. A caller-chosen name is not copied. A caller with no stored caller tag gets the summary and not raw rows. An unregistered or unauthenticated caller gets nothing from those views. The log is still capped at 10,000 entries or 90 days, and the daily summary rollup is unchanged. The diagram is on `/statechart` and in [error-log-read-statechart.md](error-log-read-statechart.md).
 
 ## The honest limit
 

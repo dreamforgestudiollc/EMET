@@ -5,6 +5,8 @@
 process.env.MONGODB_URI = 'mongodb://in-memory.test/emet';
 process.env.EMET_INVITES = '1';
 process.env.EMET_MEMBER_ACCESS = '1';
+// The claimed-tag path refuses on 2026-12-15. These checks are about stamps and roles, so the path stays open.
+process.env.EMET_CLAIMED_TAG_KILL_DATE = '2099-01-01';
 
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';

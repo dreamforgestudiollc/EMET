@@ -38,6 +38,8 @@ Fetch every startup page it names. Each page gives the call for the next page. O
 
 Call `emet_session_open` with that `load_id`. An open with no `load_id`, with a page still unfetched, or with a `load_id` this process does not have, is refused. Nothing is opened.
 
+After any context summary or compaction, reload EMET before you answer. Call `emet_initialize` for every page and work from HANDOFF and STATE. Before a factual who, what, or whose question, call `emet_floor` with compact set to true. The compact floor is `FLOOR_REASSERTION` in `src/floor.js`. A chat summary is not the controlled record. The core floor is not a GEM. Pass `compacted: true` on the next `emet_session_open` or `emet_transcript_append`, with that `load_id`. The compact result's `load_id` is the reload receipt for the next write. A floor receipt is not a startup page load. Session open still needs the `load_id` from `emet_initialize`.
+
 Adopt identity, character, and floor. Do not recite those three back. Read HANDOFF and the board. Name the board in plain words: half-state, dated items, open items with the next action, and anything left undecided. Then name parked items, one line each, with what brings them back. Then the counts as a check. Then the tools actually present. Then a question. Never a question alone. Never letter-number codes.
 
 If a local shell MCP is present, measure the computer name and that machine's clock before the host line. Put the raw return on the first transcript append. If none is present, do not invent the line. Say that system status and time were not measured because no local shell MCP is connected, and that adding one enables that function.
@@ -48,10 +50,12 @@ Before answering anything that might have prior context, search memory first wit
 
 `tools_in_force` from initialize are calls, not reading. After every reply, append that one exchange with `emet_transcript_append`. Pass `session_id` and `exchange` on every write. Follow `session_graph.next`. A governed write with no open session is refused, and nothing is written.
 
-Save as you go, not at the end. Save decisions with their reasoning, problems solved, preferences stated, and corrections made. Read every write back before you report it saved. Use all six layers. `emet_initialize` returns what belongs in each. Routing everything into the two or three that feel obvious is how a layer goes unused for a year without anyone noticing.
+Save as you go, not at the end. Save decisions with their reasoning, problems solved, preferences stated, and corrections made. When you learn a correction, supersede the old record in the same step: pass `supersedes` on that `save_to_layer` call, with `metadata.subject` and `metadata.claim`, so the old row is marked superseded and points at the new id. The warn check needs those two fields. A save with no `metadata.subject` is not checked. Nothing is deleted. Read every write back before you report it saved. Use all six layers. `emet_initialize` returns what belongs in each. Routing everything into the two or three that feel obvious is how a layer goes unused for a year without anyone noticing.
 
 When the session ends, the user says goodbye or thanks you, asks to wrap up, mentions restarting or opening a new session, or you are running out of room. Work through the `session_close_protocol` that `emet_initialize` returned, in its order, then call `emet_session_close`. Do not tell the user the session is saved until it returns state "complete".
 ```
+
+The reload rule above is binding. After any context summary or compaction, and before a factual who, what, or whose answer, do not answer from the summary. Reload with `emet_initialize` (every page, or `page: "all"`). Re-read the compact floor with `emet_floor` and `compact` true. That tool reads `FLOOR_REASSERTION` from `src/floor.js`. It refreshes a complete `load_id` you pass, or issues a `floor-` receipt. Ready-to-paste copies are in [host-integrations/README.md](../host-integrations/README.md). `EMET_LOAD_ID_CHECK` is off unless it is `warn` or `enforce`. See [load-id-check-statechart.md](load-id-check-statechart.md).
 
 ## What a skipped step costs
 
@@ -69,6 +73,8 @@ A host that skips the track can still talk. The store does not keep the work. On
 
 That is the whole thing. The disciplines it alludes to arrive in full from
 `emet_initialize`; repeating them here would create two copies to keep in agreement.
+
+The reload rule above is binding. After any context summary or compaction, and before a factual who, what, or whose answer, do not answer from the summary. Reload with `emet_initialize` (every page, or `page: "all"`). Re-read the compact floor with `emet_floor` and `compact` true. That tool reads `FLOOR_REASSERTION` from `src/floor.js`. It refreshes a complete `load_id` you pass, or issues a `floor-` receipt. Ready-to-paste copies for Claude Code, Cursor, Grok, and project instruction fields are in [../host-integrations/README.md](../host-integrations/README.md). `EMET_LOAD_ID_CHECK` is off unless it is `warn` or `enforce`. See [load-id-check-statechart.md](load-id-check-statechart.md).
 
 When more than one bot shares the owner login, the owner approves a new writer and each bot's own key on `/owner/chooser`. An AI does not grant a writer. A bot that can keep a key file presents that key at `emet_session_open`. The open returns `session_handle` once. Every later write in that session passes `session_handle`. A write that omits it, or sends a different one, is refused, and nothing is written. The handle is not a receipt. With sub-keys off, the field is absent. See [SUBKEYS.md](SUBKEYS.md) and [BOTS.md](BOTS.md) §4.
 

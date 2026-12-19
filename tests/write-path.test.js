@@ -44,6 +44,13 @@ const SANCTIONED = {
     // and is_live untouched, re-attests the parent's metadata digest in the same write, and reads back.
     // The correcting entry itself goes through saveMemory.
     'markCorrectedBy',
+    // ADDED 2026-12-15 with same-step supersede (board 140). Same grounds as
+    // reviseMemory: a mark on the parent, not a content write and not a
+    // removal. save_to_layer names the current rows the new entry replaces.
+    // Those rows gain superseded_by and point at the new id. Content, and
+    // is_live, stay. The new entry itself goes through saveMemory. This
+    // cannot be reviseMemory: that door writes a second entry per target.
+    'markParentSuperseded',
     'saveTranscript',
     'reviseTranscript',
     'transcriptAppend',

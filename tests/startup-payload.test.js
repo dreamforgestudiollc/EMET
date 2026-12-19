@@ -258,7 +258,7 @@ testGroup('S: the server decides the mode, and today every load is full', () => 
       'startup-pages.js': {
         'setup.js': ['paginate', 'cacheLoad', 'cachedLoad', 'loadIdOf', 'restartPage', 'notePageServed', 'wholeStartup', 'pageCompletion', 'noteReloadBaseline'],
         'tools.js': ['pageCompletion', 'noteOpenMissing', 'cachedLoad'],
-        'reload-after-compaction.js': ['reloadBaseline']
+        'reload-after-compaction.js': ['issueFloorReload', 'reloadBaseline']
       }
     }
   };

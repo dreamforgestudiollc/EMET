@@ -61,7 +61,7 @@ export const BINDING_KEYS = Object.freeze([
 ]);
 
 /** Page fields that are never payload keys. */
-export const PAGE_FIELDS = Object.freeze(['startup_page', 'page_notice', 'page_plan']);
+export const PAGE_FIELDS = Object.freeze(['startup_page', 'page_notice', 'page_plan', 'load_id_check']);
 
 /** Recomputed on every read. They ride on the payload and stay out of load_id. */
 const LOAD_ID_SKIP = new Set(['handoff_view', 'handoff_view_text', 'handoff_view_conflicts', 'own_handoff', 'stale_open', 'server_time']);
@@ -161,7 +161,7 @@ function nextCall(k, loadId, recentLimit) {
  * compaction or a summary. It is on the notice the host is told to
  * read first. It is not a check and it does not change the load id.
  */
-export const RELOAD_PAGE_LINE = 'After any compaction or summary, call emet_initialize again for every page and work from HANDOFF and STATE, not from that summary.';
+export const RELOAD_PAGE_LINE = 'After any compaction or summary, call emet_initialize again for every page and work from HANDOFF and STATE, not from that summary. Before a factual who, what, or whose question, call emet_floor with compact true. The compact floor is FLOOR_REASSERTION in src/floor.js.';
 
 export function sessionOpenLine(loadId) {
   return `Pass "load_id": "${loadId}" to emet_session_open; the startup page check runs on that load. ${RELOAD_PAGE_LINE}`;
@@ -301,6 +301,9 @@ export const SERVED_MS = 60 * 60 * 1000;
 // startup_pages gate cannot check it), so many hosts starting at once must not
 // push a load out before its host opens.
 export const SERVED_MAX = 2000;
+// Compact floor receipts are not startup loads. They have their own cap so a
+// run of emet_floor calls cannot evict a startup baseline this process still holds.
+export const FLOOR_RECEIPT_MAX = 2000;
 const cache = new Map();
 export function cacheLoad(full, now = Date.now()) {
   const id = loadIdOf(full);
@@ -315,7 +318,7 @@ export function cachedLoad(id, now = Date.now()) {
   if (now - hit.at > CACHE_MS) { cache.delete(String(id)); return null; }
   return hit.full;
 }
-export function clearPageCache() { cache.clear(); served.clear(); baselines.clear(); }
+export function clearPageCache() { cache.clear(); served.clear(); baselines.clear(); floorReceipts.clear(); }
 
 // Which pages of each load a host was given (2026-10-03): read by the
 // startup_pages gate, which refuses an open with any page never fetched.
@@ -382,6 +385,16 @@ export function pageCompletion(loadId = null, now = Date.now()) {
 // reload: the same payload hashes the same, so freshness is this timestamp.
 // Nothing here is a document. clearPageCache drops it with the page cache.
 const baselines = new Map();
+const floorReceipts = new Map();
+const FLOOR_RECEIPT_PREFIX_VALUE = 'floor-';
+
+function rememberBaseline(map, id, row, now, max) {
+  map.delete(id);
+  map.set(id, row);
+  for (const [k, v] of map) if (now - v.at > SERVED_MS) map.delete(k);
+  while (map.size > max) map.delete(map.keys().next().value);
+  return row;
+}
 
 /**
  * Record the continuity versions a load served. `fresh` is a whole startup
@@ -391,26 +404,58 @@ const baselines = new Map();
 export function noteReloadBaseline(loadId, continuity, { complete = false, fresh = false, now = Date.now() } = {}) {
   if (!loadId) return null;
   const id = String(loadId);
-  const prev = baselines.get(id);
+  const floor = id.startsWith(FLOOR_RECEIPT_PREFIX_VALUE);
+  const map = floor ? floorReceipts : baselines;
+  const prev = map.get(id);
   const row = {
     at: fresh ? now : (prev ? prev.at : now),
     complete: complete || !!(prev && prev.complete),
     continuity: continuity || (prev && prev.continuity) || null
   };
-  baselines.delete(id);
-  baselines.set(id, row);
-  for (const [k, v] of baselines) if (now - v.at > SERVED_MS) baselines.delete(k);
-  while (baselines.size > SERVED_MAX) baselines.delete(baselines.keys().next().value);
-  return row;
+  return rememberBaseline(map, id, row, now, floor ? FLOOR_RECEIPT_MAX : SERVED_MAX);
 }
 
 /** The baseline for a load, or null when this process has none inside SERVED_MS. */
 export function reloadBaseline(loadId, now = Date.now()) {
   if (!loadId) return null;
-  const row = baselines.get(String(loadId));
+  const id = String(loadId);
+  const map = id.startsWith(FLOOR_RECEIPT_PREFIX_VALUE) ? floorReceipts : baselines;
+  const row = map.get(id);
   if (!row) return null;
-  if (now - row.at > SERVED_MS) { baselines.delete(String(loadId)); return null; }
+  if (now - row.at > SERVED_MS) { map.delete(id); return null; }
   return row;
+}
+
+/**
+ * A compact floor re-read (emet_floor, compact true) is not a startup page
+ * load. A receipt id starts with this prefix so it cannot be mistaken for
+ * the 16-hex startup load_id. emet_session_open still requires the startup id.
+ */
+export const FLOOR_RECEIPT_PREFIX = FLOOR_RECEIPT_PREFIX_VALUE;
+
+function floorReceiptId(now) {
+  const salt = crypto.randomBytes(8).toString('hex');
+  const digest = crypto.createHash('sha256').update(`emet-floor-reload\n${now}\n${salt}`, 'utf8').digest('hex').slice(0, 16);
+  return `${FLOOR_RECEIPT_PREFIX}${digest}`;
+}
+
+/**
+ * Issue or refresh the reload receipt for a compact floor re-read.
+ * A named load_id that this process already holds as a complete baseline
+ * is refreshed: same id, `at` moved to now. Anything else (missing, unknown,
+ * or not complete) is left as it was, and a new floor receipt is issued.
+ * In memory only. Not a document. Not a startup page record.
+ */
+export function issueFloorReload(loadId, now = Date.now()) {
+  const named = typeof loadId === 'string' ? loadId.trim() : '';
+  const existing = named ? reloadBaseline(named, now) : null;
+  if (named && existing && existing.complete === true) {
+    noteReloadBaseline(named, existing.continuity, { complete: true, fresh: true, now });
+    return { load_id: named, action: 'refreshed', status: 'valid', unrecognized: null };
+  }
+  const id = floorReceiptId(now);
+  noteReloadBaseline(id, null, { complete: true, fresh: true, now });
+  return { load_id: id, action: 'issued', status: 'valid', unrecognized: named || null };
 }
 
 export function restartPage(page, loadId) {
@@ -423,4 +468,4 @@ export function restartPage(page, loadId) {
   };
 }
 
-export default { fetchAllLine, sessionOpenLine, RELOAD_PAGE_LINE, wholeStartup, pageBudget, PAGE_ORDER, BINDING_KEYS, PAGE_FIELDS, paginate, assemblePages, loadIdOf, cacheLoad, cachedLoad, clearPageCache, restartPage, notePageServed, noteOpenMissing, pageCompletion, noteReloadBaseline, reloadBaseline };
+export default { fetchAllLine, sessionOpenLine, RELOAD_PAGE_LINE, wholeStartup, pageBudget, PAGE_ORDER, BINDING_KEYS, PAGE_FIELDS, paginate, assemblePages, loadIdOf, cacheLoad, cachedLoad, clearPageCache, restartPage, notePageServed, noteOpenMissing, pageCompletion, noteReloadBaseline, reloadBaseline, FLOOR_RECEIPT_PREFIX, FLOOR_RECEIPT_MAX, issueFloorReload };

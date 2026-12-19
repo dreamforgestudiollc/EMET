@@ -21,7 +21,7 @@ import { guardUnregisteredSourceSave } from './source-registration.js';
 import { currentActor, rawActor, writerStamp, boundSourceTag, declaredAttribution, LOCAL_SUBJECT } from './persons.js';
 import { AuditOperation } from './logger.js';
 import {
-  condenseActor, condenseGate, assertRetainedPrior, condenseEpisodePayload, condenseRecordOf
+  condenseActor, condenseGate, crossSessionPeak, assertRetainedPrior, condenseEpisodePayload, condenseRecordOf
 } from './condense-approval.js';
 import { guardClaimedTag } from './claimed-tag.js';
 import {
@@ -70,6 +70,10 @@ import {
 // revised, the importance band, and whether a provenance pointer is required
 // are all read from it, not from constants here.
 import { policyFor, bandFor, resolveImportance, FALLBACK_LAYER } from './layers.js';
+import {
+  supersedeCheckMode, supersedeCheckReport, parseSupersedeIds, supersededIdOf, subjectOf, claimOf,
+  conflictCandidates, supersedeWarning, supersedeMismatch, markedParentContent
+} from './supersede-save.js';
 // The full routing decision (confidence, signals, emotional intensity) is kept
 // on every write so the receipt can say how the entry was placed (B1/B2).
 import { ContentAnalyzer } from './content_analyzer.js';
@@ -115,10 +119,10 @@ import { pageCompletion, noteOpenMissing, cachedLoad } from './startup-pages.js'
 import { redactWithReport, redactDeep } from './redact.js';
 import { EMET_VERSION } from './version.js';
 
-// MongoDB connection URI â€” must be set via MONGODB_URI environment variable in .mcp.json
+// MongoDB connection URI. Set MONGODB_URI in the environment (for example in .mcp.json).
 const MONGODB_URI = process.env.MONGODB_URI;
 if (!MONGODB_URI) {
-  console.error("[EMET] WARNING: MONGODB_URI not set â€” MongoDB tools will fail");
+  console.error("[EMET] WARNING: MONGODB_URI not set. MongoDB tools will fail");
 }
 
 // ============================================
@@ -765,6 +769,35 @@ export async function saveMemory(dbManager, content, layer = null, metadata = {}
     const importance = validatedMetadata.importance;
 
     const columns = provenanceColumns(provenance);
+    // board 140: a save may name the current rows it replaces. Checked before the
+    // digest, so the new row records supersedes, and before the insert, so a
+    // missing or already-superseded id writes nothing. revise_memory marks the
+    // parent itself and passes skipSupersedeMark.
+    const namedSupersedes = (options && options.skipSupersedeMark === true)
+      ? []
+      : parseSupersedeIds(options, validatedMetadata);
+    if (namedSupersedes.length) {
+      if (policyFor(targetLayer).revisable === false) {
+        throw new ValidationError('layer', 'Episodic revision is prohibited - events are immutable history. Save a new episodic entry instead. Nothing was written.', { code: 'EMET-MEM-010' });
+      }
+      const prior = dbManager.collectionFor(targetLayer);
+      const mismatchNotes = [];
+      for (const id of namedSupersedes) {
+        const target = await prior.findOne({ id });
+        if (!target) {
+          throw new ValidationError('supersedes', `No entry with id ${id} in layer '${targetLayer}'. Nothing was written.`, { code: 'EMET-MEM-012' });
+        }
+        const replaced = supersededIdOf(target);
+        if (replaced != null) {
+          throw new ValidationError('supersedes', `Entry ${id} is already superseded by ${replaced} - revise the CURRENT entry, not the archived one. Nothing was written.`, { code: 'EMET-MEM-013' });
+        }
+        const mismatch = supersedeMismatch(target, validatedMetadata, targetLayer);
+        if (mismatch) mismatchNotes.push(mismatch);
+      }
+      if (mismatchNotes.length) warnings.push(...mismatchNotes);
+      validatedMetadata.supersedes = namedSupersedes[0];
+      if (namedSupersedes.length > 1) validatedMetadata.supersedes_ids = namedSupersedes.slice();
+    }
     // EMET ref 12 (2026-09-05): the digest is computed BEFORE the write and stored
     // as a column, not only compared in the read-back receipt. Without it the
     // aleph claim held for exactly one instant - verified at write, never again.
@@ -849,6 +882,29 @@ export async function saveMemory(dbManager, content, layer = null, metadata = {}
       warnings.push(`corrects: ${correction.parent_id} - the parent entry was not marked corrected_by (missing in ${targetLayer}, or the mark did not hold); the correction is saved, the link is one-sided until the parent is marked`);
     }
 
+    // Same call that stored the new row marks each named parent superseded.
+    // A mark that does not hold leaves the new row in place. Nothing is deleted.
+    let parentMarks = [];
+    if (namedSupersedes.length) {
+      const col = dbManager.collectionFor(targetLayer);
+      for (const id of namedSupersedes) {
+        const target = await col.findOne({ id });
+        parentMarks.push(await markParentSuperseded(col, target, { id: memoryId, timestamp }));
+      }
+      const missed = parentMarks.filter((row) => row.marked !== true).map((row) => row.id);
+      if (missed.length) {
+        warnings.push(`supersedes: ${missed.join(', ')} - the parent entry was not marked superseded. The new entry is saved. Nothing was deleted.`);
+      }
+    }
+    const supersedeCheck = await sameSubjectSupersedeCheck(dbManager, {
+      layer: targetLayer,
+      metadata: validatedMetadata,
+      content: validatedContent,
+      exclude: [...namedSupersedes, memoryId],
+      nowTs: timestamp,
+      warnings
+    });
+
     const durationMs = Date.now() - startTime;
 
     if (logger && auditOperation) {
@@ -881,7 +937,7 @@ export async function saveMemory(dbManager, content, layer = null, metadata = {}
       id: memoryId,
       timestamp,
       server_time: clock.server_time,
-      verified: true,
+      verified: namedSupersedes.length === 0 ? true : parentMarks.every((row) => row.marked === true),
       sha256: receipt.sha256,
       // digest_stored: the read-back saw a sha256 COLUMN on the row and it agreed
       // with the content. false means the row has no column (pre-#12 build) - the
@@ -909,6 +965,12 @@ export async function saveMemory(dbManager, content, layer = null, metadata = {}
       ...(md.importance_defaulted ? { importance_defaulted: true } : {}),
       routing: md.routing,
       ...(correction ? { corrects: correction.parent_id, parent_marked: correction.marked } : {}),
+      ...(namedSupersedes.length ? {
+        supersedes: namedSupersedes.length === 1 ? namedSupersedes[0] : namedSupersedes.slice(),
+        parents_marked: parentMarks,
+        parent_marked_superseded: parentMarks.every((row) => row.marked === true)
+      } : {}),
+      ...(supersedeCheck ? { supersede_check: supersedeCheck } : {}),
       // Present only when the whitelist moved something: an absent key means
       // every field landed where the caller put it.
       ...(relocatedToCustom.length > 0 ? { relocated_to_custom: relocatedToCustom } : {}),
@@ -1119,6 +1181,78 @@ export async function markCorrectedBy(dbManager, layer, parentId, childId) {
   return { parent_id: parentId, marked };
 }
 
+function escapeSubject(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Mark one current row superseded by the entry just saved. The row stays.
+ * is_live is not cleared. Content is not rewritten. A compare-and-set on
+ * superseded_by null refuses to overwrite a row that was already replaced.
+ * Nothing is deleted. Same grounds as reviseMemory: a mark, not a second door
+ * for content. The child was already written by saveMemory.
+ */
+async function markParentSuperseded(col, target, saved) {
+  if (!target) return { id: null, marked: false, deleted: false, content: '' };
+  const content = markedParentContent(target.content);
+  const targetMd = parseMetadata(target.metadata);
+  const grant = writerStamp().grant_id;
+  targetMd.superseded_by = saved.id;
+  targetMd.superseded_at = saved.timestamp;
+  targetMd.superseded_grant_id = grant;
+  const res = await col.updateOne({ id: target.id, superseded_by: null }, { $set: {
+    metadata: targetMd,
+    superseded_by: saved.id,
+    superseded_at: saved.timestamp,
+    superseded_grant_id: grant,
+    ...resignedAttestation(target, targetMd)
+  } });
+  if (!res || res.matchedCount === 0) return { id: Number(target.id), marked: false, deleted: false, content };
+  const parentDoc = await col.findOne({ id: target.id });
+  const parentMd = parentDoc ? parseMetadata(parentDoc.metadata) : null;
+  const topLevelOk = !!(parentDoc
+    && Number(parentDoc.superseded_by) === Number(saved.id)
+    && parentDoc.superseded_at === saved.timestamp
+    && parentDoc.is_live !== false
+    && parentDoc.content === target.content);
+  const marked = !!(parentMd && Number(parentMd.superseded_by) === Number(saved.id) && topLevelOk && metadataIntegrityOf(parentDoc) === true);
+  return { id: Number(target.id), marked, deleted: false, content };
+}
+
+/** Warn-only same-subject check. Off is quiet. A read failure does not block. */
+async function sameSubjectSupersedeCheck(dbManager, spec) {
+  if (supersedeCheckMode() !== 'warn') return null;
+  const subject = subjectOf(spec.metadata);
+  if (!subject) return null;
+  if (!dbManager || typeof dbManager.findMemories !== 'function') {
+    spec.warnings.push('Supersede check could not read current rows for this subject. The save is kept. Nothing was deleted. This warning does not block.');
+    return { mode: 'warn', does_not_block: true, status: 'unreadable', subject };
+  }
+  const clause = { $regex: `^${escapeSubject(subject)}$`, $options: 'i' };
+  let rows;
+  try {
+    rows = await dbManager.findMemories(spec.layer, {
+      superseded_by: null,
+      $or: [
+        { 'metadata.subject': clause },
+        { 'metadata.custom.subject': clause }
+      ]
+    }, { limit: 20, sort: { id: 1 } });
+  } catch {
+    spec.warnings.push('Supersede check could not read current rows for this subject. The save is kept. Nothing was deleted. This warning does not block.');
+    return { mode: 'warn', does_not_block: true, status: 'unreadable', subject };
+  }
+  const candidates = conflictCandidates(rows, {
+    subject,
+    claim: claimOf(spec.metadata, spec.content),
+    exclude: spec.exclude,
+    nowTs: spec.nowTs
+  });
+  if (!candidates.length) return null;
+  spec.warnings.push(supersedeWarning(spec.layer, subject, candidates));
+  return { mode: 'warn', does_not_block: true, subject, candidates };
+}
+
 const correctedByOf = (row) => {
   const md = parseMetadata(row && row.metadata) || {};
   const v = Array.isArray(row && row.corrected_by) ? row.corrected_by : md.corrected_by;
@@ -1170,7 +1304,8 @@ export async function reviseMemory(dbManager, layer, target_id, content, metadat
 
     const saved = await saveMemory(dbManager, validatedContent, validatedLayer, revisionMetadata, logger, null, {
       inheritedAttestation: Boolean(priorAttestation),
-      now: options && options.now
+      now: options && options.now,
+      skipSupersedeMark: true
     });
 
     targetMd.superseded_by = saved.id;
@@ -1182,7 +1317,9 @@ export async function reviseMemory(dbManager, layer, target_id, content, metadat
     // carrying the legacy string shape is converted by this touch (EMET ref 6).
     // is_live is left as it was. Supersession is the end date and the link
     // to the new entry, not a flag that hides the old one.
-    await col.updateOne({ id: targetId }, { $set: {
+    // Only if not yet superseded. A concurrent revise that already set the
+    // link does not overwrite it. The receipt then reports verified false.
+    await col.updateOne({ id: targetId, superseded_by: null }, { $set: {
       metadata: targetMd,
       superseded_by: saved.id,
       superseded_at: saved.timestamp,
@@ -1217,6 +1354,12 @@ export async function reviseMemory(dbManager, layer, target_id, content, metadat
       ...saved,
       verified,
       supersedes: targetId,
+      parents_marked: [{
+        id: targetId,
+        marked: verified,
+        deleted: false,
+        content: markedParentContent(target.content)
+      }],
       parent_marked_superseded: verified
     };
   } catch (error) {
@@ -1345,7 +1488,8 @@ export function endMarks(memory) {
     is_expired: expired,
     ended,
     end_date,
-    replaced_by: supersededBy
+    replaced_by: supersededBy,
+    current: !ended
   };
 }
 
@@ -1784,11 +1928,13 @@ export async function queryLayer(dbManager, layer, options = {}, logger = null, 
  */
 export async function getStatus(dbManager, logger = null) {
   try {
+    const supersedeFlag = supersedeCheckReport();
     const status = {
       database: `mongodb:${MONGODB_DB}`,
       storage_backend: 'mongodb',
       system: 'EMET',
       version: EMET_VERSION,
+      ...(supersedeFlag ? { supersede_check: supersedeFlag } : {}),
       layers: {},
       total_memories: 0,
       health: 'healthy'
@@ -2224,7 +2370,7 @@ export async function sessionOpen({ slug, load_id } = {}, logger = null, dbManag
       (subkeyNotice && subkeyNotice.wrap_up_notice ? `Tell the user: ${subkeyNotice.wrap_up_notice} ` : '') +
       (suffixed ? `Tell the user, in one line: ${notice} ` : '') +
       (pages && pages.notice ? `${pages.notice} ` : '') +
-      'After any compaction or summary, re-run emet_initialize for every page and work from HANDOFF and STATE, not from the summary. ' +
+      'After any compaction or summary, re-run emet_initialize for every page and work from HANDOFF and STATE, not from the summary. Before a factual who, what, or whose question, call emet_floor with compact true. The compact floor is FLOOR_REASSERTION in src/floor.js. ' +
       'After EVERY reply, call emet_transcript_append with this session_id, the user message, and your reply. One exchange per call. Do not wait until the session ends. Do not reconstruct earlier turns.'
   };
   if (continuityCurrencyEnabled() || tagHandoffMode() !== 'off') {
@@ -2723,6 +2869,7 @@ export function pageContent(full, offset = 0, limit = null) {
     content,
     page: {
       unit: 'bytes',
+      size_unit: 'bytes',
       offset: start,
       returned: end - start,
       returned_escaped: jsonEscapedBytes(content),
@@ -2778,13 +2925,39 @@ function stampReadDocIntegrityPage(page) {
   return { ...page, note: `${page.note} ${clause}` };
 }
 
+/**
+ * A tool limit is a whole number of bytes, or omitted. Zero means the whole
+ * result. A negative number, NaN, or a value that is not a number is refused.
+ */
+function readPageLimit(limit) {
+  if (limit === undefined || limit === null) return null;
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 0) {
+    throw new ValidationError('limit',
+      'limit is a whole number of bytes, zero or greater. Zero returns the whole result. A negative number, NaN, or a value that is not a number is refused, and nothing was returned.',
+      { code: 'EMET-DOC-081' });
+  }
+  return limit;
+}
+
+/** A pin that is present and not text is not a pin. Refusing it is the only way it cannot be skipped. */
+function refuseBadSha(value) {
+  if (value === undefined || value === null) return;
+  if (typeof value !== 'string') {
+    throw new ValidationError('expected_sha256',
+      'expected_sha256 is the hex digest an earlier page returned. A value that is not text is refused, and nothing was returned.',
+      { code: 'EMET-DOC-082' });
+  }
+}
+
 export async function readDoc(doc_id, logger = null, opts = {}) {
   try {
     if (!doc_id || typeof doc_id !== 'string') throw new ValidationError('doc_id must be a non-empty string', { code: 'EMET-DOC-001' });
+    const limit = readPageLimit(opts.limit);
+    refuseBadSha(opts.expected_sha256);
     const guide = readShippedGuide(doc_id);
     if (guide) {
       checkReadPin(doc_id, guide, opts);
-      const { content, page } = pageContent(guide.content, opts.offset ?? 0, opts.limit ?? null);
+      const { content, page } = pageContent(guide.content, opts.offset ?? 0, limit);
       return { ...guide, content, size_unit: 'characters', size_bytes: Buffer.byteLength(guide.content, 'utf8'), ...(page ? { page } : {}) };
     }
     const { client, col } = await _docsClient();
@@ -2795,7 +2968,7 @@ export async function readDoc(doc_id, logger = null, opts = {}) {
       // Whole stored body, before the page is cut. integrityOf is the layer
       // check: true, false, or 'unattested'. A mismatch is returned and marked.
       const integrity = integrityOf(doc);
-      const { content, page } = pageContent(doc.content, opts.offset ?? 0, opts.limit ?? null);
+      const { content, page } = pageContent(doc.content, opts.offset ?? 0, limit);
       const stamped = stampReadDocIntegrityPage(page);
       // A retired document is still returned in full. A body that does not
       // match its digest is marked the same way, and still returned.
@@ -2832,34 +3005,184 @@ export async function readDoc(doc_id, logger = null, opts = {}) {
   }
 }
 
+/** JSON size of an array of plain rows, brackets and commas included. */
+function jsonArrayBytes(items) {
+  let n = 2;
+  for (let i = 0; i < items.length; i++) {
+    if (i) n += 1;
+    n += Buffer.byteLength(JSON.stringify(items[i]), 'utf8');
+  }
+  return n;
+}
+
+/** The page note for a retained revision. sha256 and size describe the whole revision. */
+function stampHistoryPage(page, hasIntegrity) {
+  if (!page) return null;
+  const whole = hasIntegrity
+    ? 'sha256, size, and integrity describe the WHOLE revision.'
+    : 'sha256 and size describe the WHOLE revision.';
+  const note = page.next_offset != null
+    ? 'Partial: this is one page of the retained revision. Call read_doc_history again with the same version and offset = next_offset, and pass expected_sha256 (this result\'s sha256) so a change between pages is refused rather than mixed. ' + whole
+    : 'Final page. ' + whole;
+  return { ...page, size_unit: 'bytes', note };
+}
+
+function checkHistoryPin(doc_id, version, sha256, opts) {
+  const wantS = opts && opts.expected_sha256;
+  const hasS = typeof wantS === 'string' && wantS.trim() !== '';
+  if (!hasS) return;
+  const stored = String(sha256 || '');
+  if (stored.toLowerCase() === wantS.trim().toLowerCase()) return;
+  const was = `sha256 ${wantS.trim().slice(0, 12)}...`;
+  const now = stored ? `sha256 ${stored.slice(0, 12)}...` : 'unattested';
+  throw new ValidationError('expected_sha256',
+    `${doc_id} version ${version}: document changed - restart from offset 0. You read earlier pages of ${was}; this revision is now ${now}. ` +
+    'Pages of two digests are never joined, so nothing was returned. Call read_doc_history again with this version, offset 0, and no expected_sha256, ' +
+    'discard the pages you already have, and read every page of the revision now retained.',
+    { code: 'EMET-DOC-005' });
+}
+
+/** Consecutive retained rows that share a version number. A group is never split across pages. */
+function retainedGroups(rows) {
+  const groups = [];
+  let index = 0;
+  for (const row of rows) {
+    const last = groups[groups.length - 1];
+    if (last && last.rows[0].version === row.version) last.rows.push(row);
+    else groups.push({ start: index, rows: [row] });
+    index++;
+  }
+  return groups;
+}
+
+/**
+ * One page of a retained-revision list. `after` is the version the previous
+ * page ended on. `offset` is a revision index when `after` is 0. An index
+ * inside a version group moves back to that group's first row.
+ */
+function pageRetainedList(rows, after, limit, offset = 0) {
+  const groups = retainedGroups(rows);
+  let startIndex = 0;
+  if (after > 0) {
+    const hit = groups.find((group) => Number(group.rows[0].version) > after);
+    startIndex = hit ? hit.start : rows.length;
+  } else if (offset > 0) {
+    const hit = groups.find((group) => offset >= group.start && offset < group.start + group.rows.length);
+    startIndex = hit ? hit.start : offset;
+  }
+  const tail = groups.filter((group) => group.start >= startIndex);
+  const lim = limit === null || limit === undefined ? 0 : Math.max(0, Number(limit) || 0);
+  let chosen = [];
+  if (lim === 0) {
+    for (const group of tail) chosen.push(...group.rows);
+  } else {
+    for (const group of tail) {
+      const trial = chosen.concat(group.rows);
+      if (jsonArrayBytes(trial) + READ_DOC_ENVELOPE_SPARE > lim && chosen.length > 0) break;
+      chosen = trial;
+    }
+  }
+  const restCount = tail.reduce((n, group) => n + group.rows.length, 0);
+  const more = chosen.length < restCount;
+  if (!more && after === 0 && startIndex === 0) return { rows: chosen, page: null };
+  const last = chosen.length ? Number(chosen[chosen.length - 1].version) : after;
+  const escaped = jsonArrayBytes(chosen);
+  const nextOffset = more ? startIndex + chosen.length : null;
+  return {
+    rows: chosen,
+    page: {
+      unit: 'bytes',
+      offset: startIndex,
+      after_version: after,
+      returned: escaped,
+      returned_rows: chosen.length,
+      returned_escaped: escaped,
+      envelope_spare: READ_DOC_ENVELOPE_SPARE,
+      retained_count: rows.length,
+      total_versions: rows.length,
+      has_more: more,
+      next_offset: nextOffset,
+      next_after_version: more ? last : null,
+      note: more
+        ? 'Partial: this is one page of the retained list. Call read_doc_history again with offset = next_offset, or with after_version = next_after_version, and no version. offset is a revision index, in version order, not a byte offset. total_versions is the number of retained revision rows. Rows that share a version number stay on one page.'
+        : 'Final page. total_versions is the number of retained revision rows.'
+    }
+  };
+}
+
+function afterVersionOf(opts) {
+  const after = opts && opts.after_version;
+  if (after === undefined || after === null || after === '') return 0;
+  if (!Number.isInteger(after) || after < 0) {
+    throw new ValidationError('after_version',
+      'after_version is the whole-number version the previous page of this list ended on. Pass page.next_after_version, or omit it to start at the first retained revision.',
+      { code: 'EMET-DOC-006' });
+  }
+  return after;
+}
+
+/** Revision index for a history list. A byte offset belongs to a versioned read. */
+function listOffsetOf(opts) {
+  const offset = opts && opts.offset;
+  if (offset === undefined || offset === null || offset === '') return 0;
+  if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0) {
+    throw new ValidationError('offset',
+      'offset is a whole number of retained revisions, zero or greater, when no version is given. Zero starts at the first retained revision. A negative number, NaN, or a value that is not a number is refused, and nothing was returned.',
+      { code: 'EMET-DOC-091' });
+  }
+  return offset;
+}
+
 /**
  * Read a retained revision of a document, or list the revisions retained.
- *
- * Every write archives the prior copy to documents_history (commitment 2:
- * nothing is deleted). Until 2026-09-15 nothing could read one back - the
- * retention held but an audit asking "what did this say at version N" had no
- * tool to answer with. Read-only; the write-path invariant test confirms it.
+ * A direct call that passes no page returns the whole revision and the whole
+ * list. The tool pages a long list and a long revision. Read-only.
  */
-export async function readDocHistory(doc_id, version = null, logger = null) {
+export async function readDocHistory(doc_id, version = null, logger = null, opts = {}) {
   try {
     if (!doc_id || typeof doc_id !== 'string') throw new ValidationError('doc_id must be a non-empty string', { code: 'EMET-DOC-001' });
     if (version !== null && version !== undefined && (!Number.isInteger(version) || version < 1)) throw new ValidationError('version must be a positive integer', { code: 'EMET-DOC-006' });
+    const limit = readPageLimit(opts.limit);
+    refuseBadSha(opts.expected_sha256);
+    const listing = version === null || version === undefined;
+    const after = listing ? afterVersionOf(opts) : 0;
+    const listOffset = listing ? listOffsetOf(opts) : 0;
+    if (listing && after > 0 && listOffset > 0) {
+      throw new ValidationError('offset',
+        'Pass offset or after_version, not both. offset is a revision index into the retained list. after_version is the version the previous page ended on. Nothing was returned.',
+        { code: 'EMET-DOC-091' });
+    }
     const { client, col, hist } = await _docsClient();
     try {
       const current = await col.findOne({ doc_id });
-      if (version === null || version === undefined) {
+      if (listing) {
         const retained = await hist.find({ doc_id }, { projection: { content: 0 } }).sort({ version: 1 }).toArray();
         const rows = retained.map(r => ({ version: r.version, sha256: r.sha256 || null, size: r.size ?? null,
-          updated_at: r.updated_at || null, updated_by: r.updated_by || null, client_id: r.client_id || null, grant_id: r.grant_id || null, door: r.door || null, session_id: r.session_id || null, archived_at: r.archived_at || null,
+          updated_at: r.updated_at || null, updated_by: r.updated_by || null,
+          ...(typeof r.server_written_local === 'string' && r.server_written_local ? { server_written_local: r.server_written_local } : {}),
+          client_id: r.client_id || null, grant_id: r.grant_id || null, door: r.door || null, session_id: r.session_id || null, archived_at: r.archived_at || null,
           ...(r.key_id ? { key_id: r.key_id } : {}),
           ...(r.source_basis ? { source_basis: r.source_basis } : {}),
           conformance: r.conformance ? r.conformance.verdict : null }));
-        return { doc_id, current_version: current ? current.version : null, retained_count: rows.length, retained: rows,
+        if (listOffset > 0 && listOffset >= rows.length) {
+          const noun = rows.length === 1 ? 'revision' : 'revisions';
+          throw new ValidationError('offset',
+            `${doc_id}: offset ${listOffset} is past the retained list (${rows.length} ${noun}). Nothing was returned.`,
+            { code: 'EMET-DOC-091' });
+        }
+        const paged = pageRetainedList(rows, after, limit, listOffset);
+        return { doc_id, current_version: current ? current.version : null, retained_count: rows.length, retained: paged.rows,
+                 ...(paged.page ? { page: paged.page } : {}),
                  note: current ? null : 'No current document by this id; only retained revisions, if any.' };
       }
       if (current && current.version === version) {
+        const full = current.content;
         const integrity = integrityOf(current);
-        return { doc_id, version, is_current: true, content: current.content, sha256: current.sha256, size: current.content.length,
+        checkHistoryPin(doc_id, version, current.sha256, opts);
+        const paged = pageContent(full, opts.offset ?? 0, limit);
+        const page = stampHistoryPage(paged.page, true);
+        return { doc_id, version, is_current: true, content: paged.content, ...(page ? { page } : {}), sha256: current.sha256, size: full.length,
+                 size_unit: 'characters', size_bytes: Buffer.byteLength(full, 'utf8'),
                  server_written_local: current.server_written_local ?? null,
                  updated_at: current.updated_at, updated_by: current.updated_by || null,
                  client_id: current.client_id || null, grant_id: current.grant_id || null, door: current.door || null, session_id: current.session_id || null,
@@ -2869,12 +3192,15 @@ export async function readDocHistory(doc_id, version = null, logger = null) {
                  integrity,
                  ...(integrity === false ? { note: BODY_MISMATCH_NOTE } : {}) };
       }
-      // More than one archived row can carry a version when a write was retried;
-      // the most recently archived is the one the store last held at that number.
       const row = await hist.find({ doc_id, version }).sort({ archived_at: -1 }).limit(1).next();
       if (!row) throw new ValidationError(`No retained revision ${version} of ${doc_id}`, { code: 'EMET-DOC-003' });
+      const full = row.content;
       const integrity = integrityOf(row);
-      return { doc_id, version, is_current: false, content: row.content, sha256: row.sha256 || null, size: row.content.length,
+      checkHistoryPin(doc_id, version, row.sha256 || null, opts);
+      const paged = pageContent(full, opts.offset ?? 0, limit);
+      const page = stampHistoryPage(paged.page, true);
+      return { doc_id, version, is_current: false, content: paged.content, ...(page ? { page } : {}), sha256: row.sha256 || null, size: full.length,
+               size_unit: 'characters', size_bytes: Buffer.byteLength(full, 'utf8'),
                server_written_local: row.server_written_local ?? null,
                updated_at: row.updated_at || null, updated_by: row.updated_by || null, archived_at: row.archived_at || null,
                client_id: row.client_id || null, grant_id: row.grant_id || null, door: row.door || null, session_id: row.session_id || null,
@@ -3242,8 +3568,13 @@ export async function writeDoc(doc_id, rawContent, updated_by = null, path_hint 
         baseline = prev ? String(prev.content || '').length : content.length;
         if (base) baselines[base] = baseline;
       }
+      // One peak for the approval gate and for EMET-DOC-026. A sample older
+      // than 24 hours does not count. The live body counts when it was
+      // written inside that window.
+      const peakWindow = crossSessionPeak(prev);
       const condense = await condenseGate(client.db(MONGODB_DB), {
-        doc_id, prev, content, baseline, floorExempt, options, actor: condenseActor(rawActor(), currentActor())
+        doc_id, prev, content, baseline, peak: peakWindow.peak, floorExempt, options,
+        actor: condenseActor(rawActor(), currentActor())
       });
       if (condense.decision && condense.decision.code === 'EMET-DOC-090') {
         throw new ValidationError(condense.decision.message, { code: 'EMET-DOC-090' });
@@ -3330,23 +3661,17 @@ export async function writeDoc(doc_id, rawContent, updated_by = null, path_hint 
       // Cross-session floor. The per-session floor is measured from this
       // session's first touch, so a new session can shrink a document once.
       // It cannot shrink it again below half of the largest size stored in
-      // the last 24 hours. The window is a security floor, not memory decay.
-      const CROSS_SESSION_FLOOR_MS = 24 * 60 * 60 * 1000;
-      const nowMs = Date.now();
-      const recentSamples = (prev && Array.isArray(prev.size_samples) ? prev.size_samples : [])
-        .filter((s) => s && typeof s.size === 'number' && s.at && (nowMs - new Date(s.at).getTime()) <= CROSS_SESSION_FLOOR_MS);
-      let peak = 0;
-      for (const s of recentSamples) peak = Math.max(peak, s.size);
-      if (prev && prev.updated_at && (nowMs - new Date(prev.updated_at).getTime()) <= CROSS_SESSION_FLOOR_MS) {
-        peak = Math.max(peak, String(prev.content || '').length);
-      }
+      // the last 24 hours, unless this write is an approved condense.
+      // The window is a security floor, not memory decay. `peakWindow` was
+      // measured once, above the approval gate.
+      const peak = peakWindow.peak;
       if (prev && !floorExempt && !condenseOk && peak > 0 && content.length * 2 < peak) {
         const pct = Math.floor((content.length / peak) * 100);
         throw new ValidationError(
           `This change would leave ${doc_id} at ${pct}% of its largest size in the last 24 hours. A write may not fall below half of that peak. Nothing was written.`
         , { code: 'EMET-DOC-026' });
       }
-      const sizeSamples = recentSamples.slice();
+      const sizeSamples = peakWindow.sizeSamples;
       if (prev) sizeSamples.push({ size: String(prev.content || '').length, at: prev.updated_at || new Date() });
       let tagHandoffWarnings = [];
       let rowOpeners = null;
@@ -3530,7 +3855,12 @@ export async function writeDoc(doc_id, rawContent, updated_by = null, path_hint 
         const won = options.expectedVersion == null ? (res && res.upsertedCount === 1) : (res && res.matchedCount === 1);
         if (!won) throw casConflict();
       } else {
-        await col.updateOne({ doc_id }, { $set: writtenRow }, { upsert: true });
+        // A revision that is not a condense does not keep the previous
+        // revision's condense block. That block stays on the history row.
+        await col.updateOne({ doc_id }, {
+          $set: writtenRow,
+          ...(condenseMeta ? {} : { $unset: { condense: '' } })
+        }, { upsert: true });
       }
       // aleph: the write is not done because the call returned.
       const check = await col.findOne({ doc_id });
@@ -4072,7 +4402,9 @@ function _splitUnique(hay, needle, tool, what, doc_id) {
 export async function patchDoc(doc_id, old_str, new_str, updated_by = null, expected_version = null, logger = null, options = {}) {
   try {
     _assertStr(doc_id, 'doc_id');
-    refuseBotMainRecord(doc_id, updated_by, 'patch_doc');
+    refuseBotMainRecord(doc_id, updated_by, 'patch_doc', {
+      ...(options && options.condense_approved === true ? { condenseApproved: true } : {})
+    });
     _refuseRecordAmendment(doc_id, 'patch_doc');
     if (!(Array.isArray(options.edits) && options.edits.length)) _assertStr(old_str, 'old_str');
     const reason = options && options.reason;
@@ -4112,7 +4444,11 @@ export async function patchDoc(doc_id, old_str, new_str, updated_by = null, expe
     }
     const res = await writeDoc(doc_id, next, updated_by, null, logger, {
       edited: true, reason, origin: options.origin || null, session_id: options.session_id || null,
-      resolve_conflict: options && options.resolve_conflict
+      resolve_conflict: options && options.resolve_conflict,
+      now: options && options.now,
+      condense_approved: options && options.condense_approved === true,
+      writer_approval_id: options && options.writer_approval_id,
+      archive_doc: options && options.archive_doc
     });
     return { ...res, previous_version: cur.version, replaced: edits.length,
              size_delta: next.length - cur.content.length };
@@ -4547,7 +4883,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "save_to_layer",
-    description: "Save memory to a specific layer with full control over metadata. PASS session_id - your transcript session from emet_session_open - on every save made inside a session: the server stamps derived_from with the exchange in progress. Semantic and procedural entries are REFUSED without a source (session_id, or metadata.derived_from); nothing is written when refused.",
+    description: "Save memory to a specific layer with full control over metadata. PASS session_id - your transcript session from emet_session_open - on every save made inside a session: the server stamps derived_from with the exchange in progress. Semantic and procedural entries are REFUSED without a source (session_id, or metadata.derived_from); nothing is written when refused. When you learn a correction, pass supersedes in this same call: the old row is marked superseded and points at the new id. It stays stored. Nothing is deleted. EMET_SUPERSEDE_CHECK defaults to warn. The warn check needs metadata.subject and metadata.claim: a save with no metadata.subject is not checked. A same-subject disagreement this save does not name comes back on the receipt with the candidate ids and does not block. off, 0, false, and a blank value silence that check. enforce, true, 1, and any other value fall back to warn. stderr names each unrecognized value once per process. emet_status and startup include that value on every call. Blocking is not this revision. The parents_marked receipt includes the first 80 characters of each marked parent row's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -4563,6 +4899,9 @@ const TOOL_DEFINITIONS = [
         content: {
           type: "string",
           description: "Memory content to save"
+        },
+        supersedes: {
+          description: "Positive integer id, or an array of them, of current rows in this same layer that this save replaces. Those rows are marked superseded in this call and point at the new id. They stay stored. Nothing is deleted. A missing id or a row that is already superseded refuses the save and writes nothing. Episodic refuses this. metadata.supersedes is the same single id when this argument is omitted. When you learn a correction, pass this in the same save."
         },
         metadata: {
           type: "object",
@@ -4588,7 +4927,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "revise_memory",
-    description: "Supersede an existing entry with a revised one (supersession, not mutation). Creates a NEW entry carrying metadata.supersedes=<target_id> and marks the target with superseded_by and superseded_at. The old entry stays readable: it is not hidden and is_live is not cleared. Recall, query_layer and semantic_recall return it marked with that end date and the id of the new entry. The current entry is listed first. Episodic revision is prohibited - events are immutable.",
+    description: "Supersede an existing entry with a revised one (supersession, not mutation). Creates a NEW entry carrying metadata.supersedes=<target_id> and marks the target with superseded_by and superseded_at. The old entry stays readable: it is not hidden and is_live is not cleared. Recall, query_layer and semantic_recall return it marked with that end date and the id of the new entry. The current entry is listed first. Episodic revision is prohibited - events are immutable. The parents_marked receipt includes the first 80 characters of each marked parent row's content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -4747,17 +5086,21 @@ const TOOL_DEFINITIONS = [
     inputSchema: { type: "object", properties: {
       doc_id: { type: "string", description: "Document id, e.g. 'STATE.md', 'HANDOFF.md', 'threads/pcb-laser-board.md', 'bootstrap/IDENTITY.md'" },
       offset: { type: "number", description: "Optional: UTF-8 byte offset to start from (default 0). Use the previous page's `page.next_offset`." },
-      limit: { type: "number", description: "Optional: page size in bytes as the host receives it (default 18,000): a page ends before its JSON-escaped text plus 1,500 bytes kept for the result envelope would pass it, and never splits a character. 0 returns the whole document in one result." },
+      limit: { type: "number", description: "Optional: page size in bytes as the host receives it (default 18,000): a page ends before its JSON-escaped text plus 1,500 bytes kept for the result envelope would pass it, and never splits a character. 0 returns the whole document in one result. limit: 0 can exceed the gateway size (about 20 KB). A negative number, NaN, or a value that is not a number is refused and nothing is returned." },
       expected_version: { type: "number", description: "Optional: the `version` your first page returned. Pass it with every later page; if the document changed in between, the read is refused (restart from offset 0) so pages of two versions are never joined." },
       expected_sha256: { type: "string", description: "Optional: the `sha256` your first page returned - the same pin as expected_version, and the only pin for a shipped guide (guides have no version)." }
     }, required: ["doc_id"] }
   },
   {
     name: "read_doc_history",
-    description: "Read a RETAINED revision of a document, or list the revisions retained for it. Every write archives the prior copy (nothing is deleted); this is the reader for that archive. Without a version: the list of retained revisions with their digests and dates. With a version: that revision, re-hashed against its stored digest, including the revision now in force. A body that does not match its stored sha256 is returned with integrity false and a note. Read-only. Use it for an audit question - what did this document say at version N - or to compare a document with what it replaced.",
+    description: "Read a RETAINED revision of a document, or list the revisions retained for it. Every write archives the prior copy (nothing is deleted); this is the reader for that archive. Without a version: the list of retained revisions with their digests and dates, in version order. A list longer than one page comes back in pages. page.next_offset is the next revision index, page.has_more is true until the last page, and page.total_versions is the number of retained revision rows. Call again with offset set to page.next_offset until has_more is false. after_version set to page.next_after_version walks the same list. A list that fits in one page has no page block. With a version: that revision, re-hashed against its stored digest. A revision longer than one page comes back in pages: call again with offset = page.next_offset and expected_sha256 set to the first page's sha256 until next_offset is null. If the revision's digest changes between pages the read is refused: restart from offset 0. sha256, size, and integrity always describe the WHOLE revision, including the revision now in force. A body that does not match its stored sha256 is returned with integrity false and a note. limit: 0 returns the whole revision in one result, and that result can exceed the gateway size (about 20 KB). limit must be a number, not a string: read_doc_history refuses a string limit such as \"18000\" (EMET-DOC-081), and read_doc refuses one too. Read-only. Use it for an audit question - what did this document say at version N - or to compare a document with what it replaced. A revision written with a server stamp includes server_written_local.",
     inputSchema: { type: "object", properties: {
       doc_id: { type: "string", description: "Document id, e.g. 'CHARTER.md', 'STATE.md'" },
-      version: { type: "number", description: "Optional: the revision to read. Omit to list what is retained." }
+      version: { type: "number", description: "Optional: the revision to read. Omit to list what is retained." },
+      offset: { type: "number", description: "With a version: UTF-8 byte offset into that revision (default 0). Use the previous page's page.next_offset. Without a version: a whole-number index into the retained list, in version order (default 0). Use page.next_offset. Zero starts at the first retained revision. A negative number, NaN, or a value that is not a number is refused and nothing is returned. An index past the retained list is refused (EMET-DOC-091). Pass offset or after_version, not both." },
+      limit: { type: "number", description: "Optional: page size in bytes as the host receives it (default 18,000): a page ends before its JSON-escaped text plus 1,500 bytes kept for the result envelope would pass it, and never splits a character. 0 returns the whole revision, or the whole list, in one result. A negative number, NaN, or a value that is not a number is refused and nothing is returned." },
+      expected_sha256: { type: "string", description: "Optional, with version: the sha256 your first page returned - the retained revision's own digest. Pass it with every later page; if that digest changed in between, the read is refused (restart from offset 0) so pages of two revisions are never joined. A value that is not text is refused and nothing is returned." },
+      after_version: { type: "number", description: "Optional, when listing (no version): the version the previous page ended on. Pass page.next_after_version. Omit to start at the first retained revision. Do not pass it together with a non-zero offset." }
     }, required: ["doc_id"] }
   },
   {
@@ -4769,7 +5112,7 @@ const TOOL_DEFINITIONS = [
       supersedes: { type: "number", description: "Required when writing a new revision of a RECORD (the handoff): the version currently in force, which this revision supersedes. Ignored for ordinary documents." },
       reason: { type: "string", description: "Required on a record revision (at least 10 characters). Stored as edit_reason." },
       session_id: { type: "string", description: "Transcript session id. The floor is measured from the size when this session first touched the document." },
-      condense_approved: { type: "boolean", description: "Pass true when this edit leaves the document under half the size this session first saw. Same rule as write_doc." },
+      condense_approved: { type: "boolean", description: "Pass true only to write a revision under half the size this session first saw, or under half its largest size in the last 24 hours. The owner door may do that, or a caller that presents writer_approval_id for an approval the owner already granted for this document. A bot or a sub-key without that approval is still refused (EMET-DOC-025 on the session floor, EMET-DOC-026 on the 24 hour peak). The owner password is not an approval for a bot. reason is required. The prior revision stays in documents_history." },
       writer_approval_id: { type: "string", description: "Optional. The writer approval the owner granted, when the caller is not the owner door." },
       archive_doc: { type: "string", description: "Optional. Recorded on the new revision." },
       source: { type: "string", description: "Source tag - which host produced this write. One name on every write since 2026-09-27. With EMET_TAG_HANDOFFS at warn or enforce, HTTP refuses a declared tag that is not the credential when session_id is set (EMET-DOC-088). A call that declares no tag is kept. With the flag off that check does not run." },
@@ -4925,12 +5268,13 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "emet_error_report",
-    description: "Read the operational error log and show a report the owner can send on. Owner only. Read-only: it writes nothing and sends nothing. EMET has no mail sender and opens no network connection for this tool. The result is the full report, then a mailto link, then a structured email {to, subject, body_text, short_id, version} a calling assistant can pass to its own email tool. The calling assistant may send this report only after showing the report to its user and getting their OK.",
+    description: "Read the operational error log. Read-only: it writes nothing and sends nothing. EMET has no mail sender and opens no network connection for this tool. With no view, or view report, the result is the owner report: the full report, then a mailto link, then a structured email {to, subject, body_text, short_id, version}. Owner only. The calling assistant may send this report only after showing the report to its user and getting their OK. view summary is the redacted summary for a registered client: emet_code, count, tool, first_seen, last_seen, and day buckets. tool is a registered tool name, including a sub-key tool, or unknown. A name the caller chose is not copied. view own returns that client's own entries, filtered by the caller tag the log already stores. A caller with no stored caller tag gets the summary only. An unregistered or unauthenticated caller is refused. The summary does not include caller tags, document names, document content, message text, key ids, session ids, or addresses.",
     inputSchema: { type: "object", properties: {
-      since: { type: "string", description: "ISO date (YYYY-MM-DD) or UTC timestamp. Default is 7 days ago. Cannot be older than 90 days." },
-      codes: { type: "array", items: { type: "string" }, description: "Optional list of EMET codes to include." },
-      correlation_id: { type: "string", description: "16 hex characters from an error response. When set, since is ignored." },
-      limit: { type: "number", description: "How many of the most recent entries to list. Default 50, maximum 200." }
+      since: { type: "string", description: "Owner report only. ISO date (YYYY-MM-DD) or UTC timestamp. Default is 7 days ago. Cannot be older than 90 days. The summary and own views always use the 90 day window." },
+      codes: { type: "array", items: { type: "string" }, description: "Owner report only. Optional list of EMET codes to include." },
+      correlation_id: { type: "string", description: "Owner report only. 16 hex characters from an error response. When set, since is ignored." },
+      limit: { type: "number", description: "Owner report only. How many of the most recent entries to list. Default 50, maximum 200." },
+      view: { type: "string", enum: ["report", "summary", "own"], description: "Omit or report for the owner report. summary is the redacted summary. own is this caller's entries. A caller with no stored caller tag gets the summary on own." }
     } }
   },
   {
@@ -4954,11 +5298,12 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "emet_floor",
-    description: "Read the floor: the standing description of how this assistant engages with the person using it. It ships in the server code, so setup cannot overwrite it and no install can lose it - the character document holds the user's modifiers on top of it. emet_initialize already returns the whole floor at session start; call this to read it again without re-running initialize. Use `compact: true` for the short form partway through a long session, when the start of the conversation is far behind. Pass `gem` to read one installed GEM's floor; reading does not turn that GEM on. Read-only, and re-reading is not the same as being bound by it.",
+    description: "Read the floor: the standing description of how this assistant engages with the person using it. It ships in the server code, so setup cannot overwrite it and no install can lose it - the character document holds the user's modifiers on top of it. emet_initialize already returns the whole floor at session start; call this to read it again without re-running initialize. Use `compact: true` for the short form partway through a long session, when the start of the conversation is far behind, and after any compaction or summary before a factual who, what, or whose answer. The compact form is FLOOR_REASSERTION in src/floor.js. Pass load_id to refresh a complete startup load. With no load_id, or one this process does not have, the compact form issues a reload receipt. That receipt is not a startup page load. emet_session_open still needs the load_id from emet_initialize. Pass `gem` to read one installed GEM's floor; reading does not turn that GEM on, and a GEM floor read does not issue a core receipt. Read-only, and re-reading is not the same as being bound by it.",
     inputSchema: {
       type: "object",
       properties: {
-        compact: { type: "boolean", description: "Return the short re-assertion form instead of the whole floor." },
+        compact: { type: "boolean", description: "Return the short re-assertion form instead of the whole floor. After a compaction or summary, and before a factual who, what, or whose answer, call it this way. The result carries load_id: a refreshed startup load, or a new floor receipt." },
+        load_id: { type: "string", description: "Optional. A complete startup load_id to refresh. Omit it, or pass one this process does not have, and the compact form issues a floor- receipt. Ignored unless compact is true. A GEM floor read does not use it." },
         section: { type: "string", description: "Return one section only, e.g. 'voice'. Call with no arguments to see the section names." },
         gem: { type: "string", description: "Read one installed GEM's floor by id, for example 'neurendipity'. Reading does not turn the GEM on. Omit it to read the core floor." }
       }
@@ -4966,7 +5311,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "emet_client_approve",
-    description: "Approve or deny a pending client tag, or prepare a new writer. decision prepare drafts a writer request: client, claimed tag, door (member or guest), reason, and correlation_id. The hub login prepares that draft. The server validates it. Validation is a check and is not approval. The owner decides a new writer on /owner/chooser with the owner session. No AI grants a writer, including the hub login and the retired owl account. The owner login may still approve or deny a pending client tag. Pending client tags are listed in emet_initialize and emet_status as client_approvals.",
+    description: "Approve or deny a pending client tag, or prepare a new writer. decision prepare drafts a writer request: client, claimed tag, door (member or guest), reason, and correlation_id. Pass doc_id when the request is a condense grant. A condense grant must name the document. The owner approves that request on /owner/chooser. That approval does not mint an access code, and it allows a shorter write of that document only. The hub prepares the draft. The server validates it. Validation is a check and is not approval. No AI grants a writer, including the hub and the retired owl account. The owner login may still approve or deny a pending client tag. The connection that queued an unapproved pending tag may pass decision deny for that tag, and only while that tag is not already approved or denied. That withdraws the pending row and keeps the denial. It does not approve the tag. A tag that is already approved or already denied is refused. decision approve from that connection is refused (EMET-TOOL-007). Another client cannot approve or deny it. Pending client tags are listed in emet_initialize and emet_status as client_approvals.",
     inputSchema: {
       type: "object",
       properties: {
