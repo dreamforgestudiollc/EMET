@@ -12,7 +12,6 @@ import { makeStore, withStore, withEnv } from './memstore.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.env.EMET_HUB_TAG = 'hub-bot';
-process.env.EMET_RECORD_DOCS = 'bots/second-bot/HANDOFF.md,bots/note-bot/HANDOFF.md';
 const REASON = 'shrink the handoff to the current punch list';
 const BIG = `Handoff\n${'x'.repeat(400)}`;
 const SHORT = 'Punch list\n- one open item\n';
@@ -535,6 +534,490 @@ testGroup('a named grant does not widen a client door', () => {
   });
 });
 
+const PEAK = 'P'.repeat(1000);
+const MID = 'M'.repeat(200);
+const EDIT = 'E'.repeat(140);
+const GROW = 'G'.repeat(600);
+const ADD = 'A'.repeat(250);
+const GRANT = 'wr-415e3d66713e130c';
+const HOUR = 60 * 60 * 1000;
+
+function assertPeakRatios() {
+  assert.equal(PEAK.length, 1000);
+  assert.equal(MID.length, 200);
+  assert.equal(EDIT.length, 140);
+  assert.equal(Math.floor((EDIT.length / PEAK.length) * 100), 14);
+  assert.ok(EDIT.length * 2 >= MID.length);
+  assert.ok(EDIT.length * 2 < PEAK.length);
+  assert.ok(ADD.length * 2 >= MID.length);
+  assert.ok(ADD.length * 2 < PEAK.length);
+  assert.ok(ADD.length > MID.length);
+  assert.ok(GROW.length * 2 >= PEAK.length);
+  assert.ok(GROW.length * 2 >= MID.length);
+}
+
+async function grantRow(db, id, extra = {}) {
+  const { _resetWriterApprovalsForTests } = await import('../src/writer-approval.js');
+  _resetWriterApprovalsForTests();
+  await db.collection('emet_writer_approvals').insertOne(approvalRow(id, extra));
+}
+
+async function seedPeakHandoff(db, { actor = owner, source = 'owner', approvalId = null } = {}) {
+  const { writeDoc } = await import('../src/tools.js');
+  const { actorStore } = await import('../src/persons.js');
+  await writeDoc('HANDOFF.md', PEAK, 'project-host', null, null, { session_id: 'sess-a' });
+  await actorStore.run(actor, () => writeDoc('HANDOFF.md', MID, source, null, null, {
+    supersedes: 1,
+    reason: REASON,
+    session_id: 'sess-a',
+    condense_approved: true,
+    ...(approvalId ? { writer_approval_id: approvalId } : {})
+  }));
+  const live = db.doc('HANDOFF.md');
+  assert.equal(live.version, 2);
+  assert.equal(live.content, MID);
+  assert.ok(live.size_samples.some((sample) => sample.size === PEAK.length));
+  return live;
+}
+
+function historyOf(db, docId) {
+  return db.collection('documents_history').docs.filter((row) => row.doc_id === docId);
+}
+
+function condenseNotes(db) {
+  return db.collection('emet_episodic').docs.filter((row) => /Condensed/.test(String(row.content || '')));
+}
+
+function auditLogger() {
+  const audits = [];
+  return {
+    audits,
+    logger: {
+      debug() {},
+      info() {},
+      warn() {},
+      error() {},
+      audit(op, details) { audits.push({ op, details }); }
+    }
+  };
+}
+
+testGroup('the 24 hour peak floor', () => {
+  test('a new session under the peak and above the session floor is refused', async () => {
+    assertPeakRatios();
+    const { writeDoc } = await import('../src/tools.js');
+    const db = makeStore();
+    await withStore(db, async () => {
+      await seedPeakHandoff(db);
+      const notes = condenseNotes(db).length;
+      await assert.rejects(
+        () => writeDoc('HANDOFF.md', EDIT, 'project-host', null, null, {
+          supersedes: 2, reason: REASON, session_id: 'sess-b'
+        }),
+        (err) => {
+          assert.equal(err.emetCode, 'EMET-DOC-026');
+          assert.match(err.message, /14%/);
+          assert.match(err.message, /24 hours/);
+          assert.match(err.message, /Nothing was written/);
+          return true;
+        }
+      );
+      const live = db.doc('HANDOFF.md');
+      assert.equal(live.version, 2);
+      assert.equal(live.content, MID);
+      assert.equal(historyOf(db, 'HANDOFF.md').length, 1);
+      assert.equal(historyOf(db, 'HANDOFF.md')[0].content, PEAK);
+      assert.equal(condenseNotes(db).length, notes);
+    });
+  });
+
+  test('a bot or sub-key with the flag and no approval is still refused', async () => {
+    const { writeDoc } = await import('../src/tools.js');
+    const { actorStore } = await import('../src/persons.js');
+    const keyDoor = {
+      transport: 'http',
+      authenticated: true,
+      personId: 'owner',
+      ownerId: 'owner',
+      clientId: 'bot-client',
+      sourceTag: 'second-bot',
+      effectiveTag: 'second-bot',
+      sourceBasis: 'login',
+      door: 'key'
+    };
+    const db = makeStore();
+    await withStore(db, async () => {
+      await seedPeakHandoff(db);
+      for (const actor of [keyDoor, bot]) {
+        await actorStore.run(actor, () => assert.rejects(
+          () => writeDoc('HANDOFF.md', EDIT, 'second-bot', null, null, {
+            supersedes: 2, reason: REASON, session_id: 'sess-b', condense_approved: true
+          }),
+          (err) => {
+            assert.equal(err.emetCode, 'EMET-DOC-026');
+            assert.match(err.message, /Nothing was written/);
+            return true;
+          }
+        ));
+      }
+      assert.equal(db.doc('HANDOFF.md').version, 2);
+      assert.equal(db.doc('HANDOFF.md').content, MID);
+      assert.equal(historyOf(db, 'HANDOFF.md').length, 1);
+    });
+  });
+
+  test('the same granted approval writes the peak-only revision and keeps the prior text', async () => {
+    const { writeDoc } = await import('../src/tools.js');
+    const { digest } = await import('../src/aleph.js');
+    const { actorStore } = await import('../src/persons.js');
+    const { AuditOperation } = await import('../src/logger.js');
+    const db = makeStore();
+    await grantRow(db, GRANT);
+    const { audits, logger } = auditLogger();
+    await withStore(db, async () => {
+      await seedPeakHandoff(db, { actor: bot, source: 'second-bot', approvalId: GRANT });
+      const prior = db.doc('HANDOFF.md');
+      const priorSha = prior.sha256;
+      const notesBefore = condenseNotes(db).length;
+      assert.equal(notesBefore, 1);
+      const receipt = await actorStore.run(bot, () => writeDoc('HANDOFF.md', EDIT, 'second-bot', null, logger, {
+        supersedes: 2,
+        reason: REASON,
+        session_id: 'sess-b',
+        condense_approved: true,
+        writer_approval_id: GRANT
+      }));
+      assert.equal(receipt.verified, true);
+      assert.equal(receipt.condensed, true);
+      assert.equal(receipt.condense.basis, 'writer-approval');
+      assert.equal(receipt.condense.writer_approval_id, GRANT);
+      assert.equal(receipt.condense.prior_size, MID.length);
+      assert.equal(receipt.condense.prior_sha256, priorSha);
+      assert.equal(receipt.condense.new_size, EDIT.length);
+      assert.equal(receipt.condense.new_sha256, digest(EDIT));
+      const live = db.doc('HANDOFF.md');
+      assert.equal(live.version, 3);
+      assert.equal(live.content, EDIT);
+      const kept = historyOf(db, 'HANDOFF.md').find((row) => row.version === 2);
+      assert.equal(kept.content, MID);
+      assert.equal(kept.sha256, priorSha);
+      assert.equal(historyOf(db, 'HANDOFF.md').find((row) => row.version === 1).content, PEAK);
+      const notes = condenseNotes(db);
+      assert.equal(notes.length, notesBefore + 1);
+      const note = notes.find((row) => row.metadata.custom.new_size === EDIT.length);
+      assert.ok(note);
+      assert.equal(note.metadata.custom.prior_size, MID.length);
+      assert.equal(note.metadata.custom.writer_approval_id, GRANT);
+      assert.equal(note.id, receipt.episodic_id);
+      const condensed = audits.filter((row) => row.op === AuditOperation.DOCUMENT_CONDENSE);
+      assert.equal(condensed.length, 1);
+      assert.equal(condensed[0].details.prior_size, MID.length);
+      assert.equal(condensed[0].details.new_size, EDIT.length);
+      assert.equal(condensed[0].details.prior_sha256, priorSha);
+    });
+  });
+
+  test('an approval for another document is refused', async () => {
+    const { writeDoc } = await import('../src/tools.js');
+    const { actorStore } = await import('../src/persons.js');
+    const db = makeStore();
+    await grantRow(db, 'wr-00aabbccddeeff00', { doc_id: 'NOTES.md' });
+    await withStore(db, async () => {
+      await seedPeakHandoff(db);
+      await actorStore.run(bot, () => assert.rejects(
+        () => writeDoc('HANDOFF.md', EDIT, 'second-bot', null, null, {
+          supersedes: 2, reason: REASON, session_id: 'sess-b',
+          condense_approved: true, writer_approval_id: 'wr-00aabbccddeeff00'
+        }),
+        (err) => {
+          assert.equal(err.emetCode, 'EMET-DOC-090');
+          assert.match(err.message, /not valid/);
+          return true;
+        }
+      ));
+      assert.equal(db.doc('HANDOFF.md').version, 2);
+      assert.equal(db.doc('HANDOFF.md').content, MID);
+      assert.equal(historyOf(db, 'HANDOFF.md').length, 1);
+    });
+  });
+
+  test('a pending approval or a missing reason is refused', async () => {
+    const { writeDoc } = await import('../src/tools.js');
+    const { actorStore } = await import('../src/persons.js');
+    const pending = makeStore();
+    await grantRow(pending, 'wr-1111222233334444', { status: 'validated', issued: false });
+    await withStore(pending, async () => {
+      await seedPeakHandoff(pending);
+      await actorStore.run(bot, () => assert.rejects(
+        () => writeDoc('HANDOFF.md', EDIT, 'second-bot', null, null, {
+          supersedes: 2, reason: REASON, session_id: 'sess-b',
+          condense_approved: true, writer_approval_id: 'wr-1111222233334444'
+        }),
+        (err) => {
+          assert.equal(err.emetCode, 'EMET-DOC-090');
+          assert.match(err.message, /has not approved/);
+          return true;
+        }
+      ));
+      assert.equal(pending.doc('HANDOFF.md').content, MID);
+      assert.equal(pending.doc('HANDOFF.md').version, 2);
+    });
+    const missing = makeStore();
+    await grantRow(missing, GRANT);
+    await withStore(missing, async () => {
+      await seedPeakHandoff(missing);
+      await actorStore.run(bot, () => assert.rejects(
+        () => writeDoc('HANDOFF.md', EDIT, 'second-bot', null, null, {
+          supersedes: 2, session_id: 'sess-b',
+          condense_approved: true, writer_approval_id: GRANT
+        }),
+        (err) => {
+          assert.equal(err.emetCode, 'EMET-DOC-090');
+          assert.match(err.message, /needs a reason/);
+          return true;
+        }
+      ));
+      assert.equal(missing.doc('HANDOFF.md').version, 2);
+      assert.equal(missing.doc('HANDOFF.md').content, MID);
+      assert.equal(historyOf(missing, 'HANDOFF.md').length, 1);
+    });
+  });
+
+  test('the owner door writes a peak-only revision and an additive edit under the peak', async () => {
+    const { writeDoc } = await import('../src/tools.js');
+    const { digest } = await import('../src/aleph.js');
+    const { actorStore } = await import('../src/persons.js');
+    const { AuditOperation } = await import('../src/logger.js');
+    const db = makeStore();
+    const { audits, logger } = auditLogger();
+    await withStore(db, async () => {
+      await seedPeakHandoff(db);
+      const priorSha = db.doc('HANDOFF.md').sha256;
+      const receipt = await actorStore.run(owner, () => writeDoc('HANDOFF.md', EDIT, 'owner', null, logger, {
+        supersedes: 2, reason: REASON, session_id: 'sess-b', condense_approved: true
+      }));
+      assert.equal(receipt.condensed, true);
+      assert.equal(receipt.condense.basis, 'owner-door');
+      assert.equal(receipt.condense.approver, 'owner');
+      assert.equal(receipt.condense.prior_size, MID.length);
+      assert.equal(receipt.condense.new_size, EDIT.length);
+      assert.equal(historyOf(db, 'HANDOFF.md').find((row) => row.version === 2).content, MID);
+      assert.equal(historyOf(db, 'HANDOFF.md').find((row) => row.version === 2).sha256, priorSha);
+      const grown = makeStore();
+      const grownLog = auditLogger();
+      await withStore(grown, async () => {
+        await seedPeakHandoff(grown);
+        const priorBody = grown.doc('HANDOFF.md').content;
+        const priorDigest = grown.doc('HANDOFF.md').sha256;
+        const added = await actorStore.run(owner, () => writeDoc('HANDOFF.md', ADD, 'owner', null, grownLog.logger, {
+          supersedes: 2, reason: REASON, session_id: 'sess-b', condense_approved: true
+        }));
+        assert.equal(added.condensed, true);
+        assert.equal(added.condense.prior_size, MID.length);
+        assert.equal(added.condense.new_size, ADD.length);
+        assert.equal(added.condense.new_sha256, digest(ADD));
+        assert.equal(grown.doc('HANDOFF.md').content, ADD);
+        assert.equal(historyOf(grown, 'HANDOFF.md').find((row) => row.version === 2).content, priorBody);
+        assert.equal(historyOf(grown, 'HANDOFF.md').find((row) => row.version === 2).sha256, priorDigest);
+        assert.equal(grownLog.audits.filter((row) => row.op === AuditOperation.DOCUMENT_CONDENSE).length, 1);
+      });
+    });
+  });
+
+  test('the hub tag on the owner password is still refused', async () => {
+    const { writeDoc } = await import('../src/tools.js');
+    const { actorStore } = await import('../src/persons.js');
+    const db = makeStore();
+    await withEnv(HUB_ENV, () => withStore(db, async () => {
+      await seedPeakHandoff(db);
+      await actorStore.run(passwordHub, () => assert.rejects(
+        () => writeDoc('HANDOFF.md', EDIT, 'hub-bot', null, null, {
+          supersedes: 2, reason: REASON, session_id: 'sess-b', condense_approved: true
+        }),
+        (err) => {
+          assert.equal(err.emetCode, 'EMET-DOC-026');
+          assert.match(err.message, /Nothing was written/);
+          return true;
+        }
+      ));
+      assert.equal(db.doc('HANDOFF.md').version, 2);
+      assert.equal(db.doc('HANDOFF.md').content, MID);
+    }));
+  });
+
+  test('patch_doc and write_doc_commit follow the same peak door', async () => {
+    const { writeDoc, patchDoc } = await import('../src/tools.js');
+    const { beginStagedDoc, appendStagedChunk, commitStagedDoc } = await import('../src/staged-write.js');
+    const { digest } = await import('../src/aleph.js');
+    const { actorStore } = await import('../src/persons.js');
+    const { AuditOperation } = await import('../src/logger.js');
+    const patched = makeStore();
+    await grantRow(patched, GRANT, { doc_id: 'threads/state-style.md' });
+    await withStore(patched, async () => {
+      const id = 'threads/state-style.md';
+      await writeDoc(id, PEAK, 'project-host', null, null, { session_id: 'sess-a' });
+      await actorStore.run(owner, () => patchDoc(id, PEAK, MID, 'owner', null, null, {
+        reason: REASON, session_id: 'sess-a', condense_approved: true
+      }));
+      assert.equal(patched.doc(id).version, 2);
+      const priorSha = patched.doc(id).sha256;
+      await assert.rejects(
+        () => patchDoc(id, MID, EDIT, 'project-host', null, null, {
+          reason: REASON, session_id: 'sess-b'
+        }),
+        (err) => {
+          assert.equal(err.emetCode, 'EMET-DOC-026');
+          return true;
+        }
+      );
+      assert.equal(patched.doc(id).version, 2);
+      assert.equal(patched.doc(id).content, MID);
+      const { audits, logger } = auditLogger();
+      const notesBefore = condenseNotes(patched).length;
+      const receipt = await actorStore.run(bot, () => patchDoc(id, MID, EDIT, 'second-bot', null, logger, {
+        reason: REASON,
+        session_id: 'sess-b',
+        condense_approved: true,
+        writer_approval_id: GRANT
+      }));
+      assert.equal(receipt.condensed, true);
+      assert.equal(receipt.condense.writer_approval_id, GRANT);
+      assert.equal(receipt.condense.prior_size, MID.length);
+      assert.equal(receipt.condense.new_size, EDIT.length);
+      assert.equal(patched.doc(id).content, EDIT);
+      const kept = historyOf(patched, id).find((row) => row.version === 2);
+      assert.equal(kept.content, MID);
+      assert.equal(kept.sha256, priorSha);
+      assert.equal(condenseNotes(patched).length, notesBefore + 1);
+      assert.equal(audits.filter((row) => row.op === AuditOperation.DOCUMENT_CONDENSE).length, 1);
+    });
+    const staged = makeStore();
+    await grantRow(staged, GRANT);
+    await withStore(staged, async () => {
+      await seedPeakHandoff(staged);
+      const priorSha = staged.doc('HANDOFF.md').sha256;
+      const { audits, logger } = auditLogger();
+      await actorStore.run(bot, async () => {
+        const begun = await beginStagedDoc({
+          doc_id: 'HANDOFF.md', supersedes: 2, reason: REASON,
+          source: 'second-bot', session_id: 'sess-b'
+        });
+        await appendStagedChunk({
+          stage_id: begun.stage_id, part: 1, chunk: EDIT,
+          source: 'second-bot', session_id: 'sess-b'
+        });
+        const sha = digest(EDIT);
+        await assert.rejects(
+          () => commitStagedDoc({
+            stage_id: begun.stage_id, doc_id: 'HANDOFF.md', sha256: sha, part_count: 1,
+            source: 'second-bot', session_id: 'sess-b'
+          }),
+          (err) => {
+            assert.equal(err.emetCode, 'EMET-DOC-026');
+            return true;
+          }
+        );
+        assert.equal(staged.doc('HANDOFF.md').version, 2);
+        assert.equal(staged.doc('HANDOFF.md').content, MID);
+        const receipt = await commitStagedDoc({
+          stage_id: begun.stage_id, doc_id: 'HANDOFF.md', sha256: sha, part_count: 1,
+          source: 'second-bot', session_id: 'sess-b',
+          condense_approved: true, writer_approval_id: GRANT
+        }, logger);
+        assert.equal(receipt.condensed, true);
+        assert.equal(receipt.condense.basis, 'writer-approval');
+        assert.equal(receipt.condense.writer_approval_id, GRANT);
+        assert.equal(receipt.version, 3);
+        assert.equal(staged.doc('HANDOFF.md').content, EDIT);
+        const kept = historyOf(staged, 'HANDOFF.md').find((row) => row.version === 2);
+        assert.equal(kept.content, MID);
+        assert.equal(kept.sha256, priorSha);
+        assert.equal(audits.filter((row) => row.op === AuditOperation.DOCUMENT_CONDENSE).length, 1);
+        assert.equal(condenseNotes(staged).filter((row) => row.metadata.custom.new_size === EDIT.length).length, 1);
+      });
+    });
+  });
+
+  test('a write under neither floor stores no condense record', async () => {
+    const { writeDoc } = await import('../src/tools.js');
+    const { actorStore } = await import('../src/persons.js');
+    const db = makeStore();
+    await grantRow(db, 'wr-1111222233334444', { status: 'validated', issued: false });
+    await withStore(db, async () => {
+      await seedPeakHandoff(db);
+      const notes = condenseNotes(db).length;
+      const receipt = await actorStore.run(owner, () => writeDoc('HANDOFF.md', GROW, 'owner', null, null, {
+        supersedes: 2,
+        reason: REASON,
+        session_id: 'sess-b',
+        condense_approved: true,
+        writer_approval_id: 'wr-1111222233334444'
+      }));
+      assert.equal(receipt.verified, true);
+      assert.equal(receipt.condensed, undefined);
+      const live = db.doc('HANDOFF.md');
+      assert.equal(live.content, GROW);
+      assert.equal(live.version, 3);
+      assert.equal(live.condense, undefined);
+      const kept = historyOf(db, 'HANDOFF.md').find((row) => row.version === 2);
+      assert.equal(kept.content, MID);
+      assert.equal(kept.condense.prior_size, PEAK.length);
+      assert.equal(kept.condense.new_size, MID.length);
+      assert.equal(condenseNotes(db).length, notes);
+    });
+  });
+
+  test('each earlier revision is stored once in size_samples', async () => {
+    const { writeDoc, patchDoc } = await import('../src/tools.js');
+    const db = makeStore();
+    await withStore(db, async () => {
+      const id = 'threads/size-samples.md';
+      const first = 'A'.repeat(80);
+      const second = 'B'.repeat(90);
+      const third = 'C'.repeat(100);
+      await writeDoc(id, first, 'project-host', null, null, { session_id: 'sess-samples' });
+      assert.deepStrictEqual(db.doc(id).size_samples || [], []);
+      await patchDoc(id, first, second, 'project-host', null, null, {
+        reason: REASON, session_id: 'sess-samples'
+      });
+      assert.strictEqual((db.doc(id).size_samples || []).length, 1);
+      assert.strictEqual(db.doc(id).size_samples[0].size, first.length);
+      await patchDoc(id, second, third, 'project-host', null, null, {
+        reason: REASON, session_id: 'sess-samples'
+      });
+      const samples = db.doc(id).size_samples || [];
+      assert.strictEqual(samples.length, 2);
+      assert.deepStrictEqual(samples.map((sample) => sample.size), [first.length, second.length]);
+    });
+  });
+
+  test('a large sample older than 24 hours does not count', async () => {
+    const { writeDoc } = await import('../src/tools.js');
+    const db = makeStore();
+    await withStore(db, async () => {
+      await seedPeakHandoff(db);
+      const live = db.doc('HANDOFF.md');
+      const aged = new Date(Date.now() - (24 * HOUR + 1000));
+      let agedOne = false;
+      for (const sample of live.size_samples) {
+        if (sample.size === PEAK.length) {
+          sample.at = aged;
+          agedOne = true;
+        }
+      }
+      assert.equal(agedOne, true);
+      const receipt = await writeDoc('HANDOFF.md', EDIT, 'project-host', null, null, {
+        supersedes: 2, reason: REASON, session_id: 'sess-b'
+      });
+      assert.equal(receipt.verified, true);
+      assert.equal(receipt.condensed, undefined);
+      assert.equal(db.doc('HANDOFF.md').content, EDIT);
+      assert.equal(db.doc('HANDOFF.md').condense, undefined);
+      assert.equal(db.doc('HANDOFF.md').version, 3);
+    });
+  });
+});
+
 testGroup('the diagram', () => {
   test('the page and the doc use the checked chart', async () => {
     const { CONDENSE_MERMAID } = await import('../src/condense-statechart.js');
@@ -544,6 +1027,27 @@ testGroup('the diagram', () => {
     assert.equal(fenced, CONDENSE_MERMAID);
     assert.match(statechartBody(), /Condensing a document/);
     assert.match(statechartBody(), /EMET-DOC-025/);
+    assert.match(statechartBody(), /EMET-DOC-026/);
+    assert.match(statechartBody(), /24 hour peak/);
+    assert.match(doc, /neither the session floor nor the 24 hour peak floor/);
+    const tla = fs.readFileSync(path.join(ROOT, 'verification/condense-approval/CondenseApproval.tla'), 'utf8');
+    const cfg = fs.readFileSync(path.join(ROOT, 'verification/condense-approval/CondenseApproval.cfg'), 'utf8');
+    assert.match(tla, /EMET-DOC-025/);
+    assert.match(tla, /EMET-DOC-026/);
+    for (const action of [
+      'RefusePlain', 'RefuseBot', 'WrongDocument', 'MissingReason', 'MissingReasonBot',
+      'WaitApproval', 'OwnerWrites', 'ApprovalWrites', 'Done'
+    ]) {
+      assert.match(tla, new RegExp(`^${action} ==`, 'm'), action);
+      assert.match(tla, new RegExp(`\\\\/ ${action}\\b`), action);
+    }
+    for (const name of [
+      'NoWriteWithoutFlag', 'NoWriteWithoutReason', 'HistoryKept', 'BotPasswordIsNotEnough',
+      'OtherDocWritesNothing', 'FlagOffIsRefusal'
+    ]) {
+      assert.match(tla, new RegExp(`^${name} ==`, 'm'), name);
+      assert.ok(cfg.includes('INVARIANT ' + name), name);
+    }
     const tlc = fs.readFileSync(path.join(ROOT, 'verification/condense-approval/tlc-output.txt'), 'utf8');
     assert.match(tlc, /115 distinct states found/);
     assert.match(tlc, /No error has been found/);

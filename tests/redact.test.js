@@ -9,6 +9,9 @@
 
 import { test, testGroup, summary } from './harness.js';
 import assert from 'assert';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import {
   MASK, redactText, redactWithReport, redactDeep,
   registerSecret, registerSecretsFromEnv, registeredSecretCount, _clearRegisteredSecrets
@@ -79,6 +82,36 @@ testGroup('Pattern rules', () => {
   });
   test('Bearer tokens are masked', () => {
     assert.strictEqual(redactText('Authorization: Bearer abcDEF123456789xyz'), `Authorization: Bearer ${MASK}`);
+  });
+  test('a bare sk- API key is masked, and a short prefix is not', () => {
+    assert.strictEqual(redactText('note sk-proj-abcdefghijklmnopqrstuvwxyz end'), `note ${MASK} end`);
+    assert.strictEqual(redactText('note sk-ant-api03-abcdefghijklmnopqrstuvwxyz end'), `note ${MASK} end`);
+    assert.strictEqual(redactText('the prefix sk-'), 'the prefix sk-');
+    assert.strictEqual(redactText('note sk-12345678 end'), 'note sk-12345678 end');
+    assert.strictEqual(redactText('note sk-or-TESTSENTINEL end'), `note ${MASK} end`);
+    assert.strictEqual(redactText('desk-booking-system-v2-final'), 'desk-booking-system-v2-final');
+    assert.strictEqual(redactText('risk-or-reward tradeoff'), 'risk-or-reward tradeoff');
+    assert.strictEqual(redactText('task-or-nothing'), 'task-or-nothing');
+    assert.strictEqual(redactText('disk-test-results'), 'disk-test-results');
+    assert.strictEqual(redactText('task-live-demo'), 'task-live-demo');
+    assert.strictEqual(redactText('task-test-plan'), 'task-test-plan');
+    assert.strictEqual(redactText('flask-ant-farm'), 'flask-ant-farm');
+    assert.strictEqual(redactText('task-live-demo-for-q4-planning-session'), 'task-live-demo-for-q4-planning-session');
+    assert.strictEqual(redactText('disk-test-results-2026-12-audit-notes'), 'disk-test-results-2026-12-audit-notes');
+    assert.strictEqual(redactText('flask-proj-2026-migration-checklist-final'), 'flask-proj-2026-migration-checklist-final');
+    assert.strictEqual(redactText('task-live-abcdefghijklmnopqrstuvwx'), 'task-live-abcdefghijklmnopqrstuvwx');
+    assert.strictEqual(redactText('task-live-demo2026'), 'task-live-demo2026');
+    assert.strictEqual(redactText('disk-or-v1-release-notes'), 'disk-or-v1-release-notes');
+    assert.strictEqual(redactText('risk-or-v1-rollout-plan'), 'risk-or-v1-rollout-plan');
+    assert.strictEqual(redactText('task-ant-api03-short-notes'), 'task-ant-api03-short-notes');
+    assert.strictEqual(redactText(`Bearersk-test-${'a'.repeat(25)}`), `Bearersk-test-${'a'.repeat(25)}`);
+    assert.strictEqual(redactText('tag risk-assessment'), 'tag risk-assessment');
+    assert.strictEqual(redactText('tag desk-12345678'), 'tag desk-12345678');
+    const underscored = 'x_sk-' + 'abcdefghijklmnopqrstuvwxyz';
+    assert.ok(!redactText('note ' + underscored + ' end').includes('abcdefghijklmnopqrstuvwxyz'));
+    assert.ok(!redactText('note foo_sk-or-TESTSENTINEL0123456789 end').includes('TESTSENTINEL0123456789'));
+    const again = redactWithReport(`note ${MASK} end`);
+    assert.strictEqual(again.hits, 0);
   });
   test('JWTs are masked', () => {
     const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
@@ -210,6 +243,30 @@ testGroup('Deep redaction', () => {
   test('Dates survive as Dates', () => {
     const d = new Date();
     assert.strictEqual(redactDeep({ when: d }).value.when, d);
+  });
+});
+
+testGroup('the README names every redaction rule', () => {
+  test('the door paragraph names each rule in src/redact.js, including the 16 character sk- minimum', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const src = fs.readFileSync(path.join(root, 'src/redact.js'), 'utf8');
+    const rulesAt = src.indexOf('const RULES = [');
+    const rulesEnd = src.indexOf('];', rulesAt);
+    assert.ok(rulesAt > 0 && rulesEnd > rulesAt);
+    const names = [...src.slice(rulesAt, rulesEnd).matchAll(/name: '([^']+)'/g)].map((match) => match[1]);
+    assert.deepStrictEqual(names, ['uri-credentials', 'bearer', 'jwt', 'sk-key', 'chooser-link', 'subkey', 'key-value']);
+    const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+    const start = readme.indexOf('**Secrets are masked before anything is stored or hashed**');
+    const end = readme.indexOf('\n- **', start + 10);
+    assert.ok(start > 0 && end > start);
+    const paragraph = readme.slice(start, end);
+    for (const name of names) assert.ok(paragraph.includes(name), name);
+    assert.match(paragraph, /sk-/);
+    assert.match(paragraph, /at least 16 characters after the prefix/);
+    assert.match(src, /skTokenPattern\('gi'\)/);
+    const token = fs.readFileSync(path.join(root, 'src/sk-token.js'), 'utf8');
+    assert.match(token, /sk-\[A-Za-z0-9_-\]\{16,\}/);
+    assert.match(token, /\(\?<!\[A-Za-z0-9\]\)sk-/);
   });
 });
 

@@ -1,4 +1,5 @@
 import { CodedError } from './error-codes.js';
+import { activeRunes } from './rune-registry.js';
 /**
  * EMET - Enduring Memory & Epistemic Tiers
  * Copyright (c) 2026 Dreamforge Studio LLC
@@ -167,6 +168,23 @@ export const TOOL_ANNOTATIONS = new Proxy(ANNOTATION_TABLE, {
  * to happen here, at build time, rather than as unexplained approval prompts
  * months later.
  */
+const REGISTERED_TOOL_RE = /^[a-z0-9_]{1,80}$/;
+
+/**
+ * Names the error summary may show for `tool`. The sub-key names stay in
+ * this set when EMET_SUBKEYS is off. A bound GEM tool is included when its
+ * name matches the summary's tool pattern. The proxy on TOOL_ANNOTATIONS
+ * hides the sub-key names from a host; the summary still treats them as
+ * registered.
+ */
+export function registeredToolNames() {
+  const names = new Set(Object.keys(ANNOTATION_TABLE));
+  for (const rune of activeRunes()) {
+    if (rune && typeof rune.tool === 'string' && REGISTERED_TOOL_RE.test(rune.tool)) names.add(rune.tool);
+  }
+  return names;
+}
+
 export function annotate(tools) {
   const missing = tools.filter((tool) => !TOOL_ANNOTATIONS[tool.name]).map((tool) => tool.name);
   if (missing.length > 0) {

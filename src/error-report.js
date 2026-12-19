@@ -12,6 +12,7 @@ import { ERROR_CODES, EMET_CODE_RE } from './error-codes.js';
 import { redactText } from './redact.js';
 import { logClientId, logDoor, logGrantId } from './grants.js';
 import { queryErrorLog, logSessionId } from './error-log.js';
+import { runClientErrorView } from './error-summary.js';
 
 export const SEND_INSTRUCTION = 'The calling assistant may send this report only after showing the report to its user and getting their OK.';
 export const DEFAULT_REPORT_EMAIL = 'dreamforgestudio@mail.grokbot.com';
@@ -247,6 +248,9 @@ export function composeErrorReport(rows, { since, now, shortId, limit = rows.len
 }
 
 export async function runErrorReport(args = {}, dbManager = null) {
+  if (args && (args.view === 'summary' || args.view === 'own')) {
+    return runClientErrorView(args, dbManager);
+  }
   const db = dbManager && dbManager.db ? dbManager.db : (dbManager && dbManager.collection ? dbManager : null);
   await assertReportOwner(db);
   const now = args.now instanceof Date ? args.now : new Date();

@@ -22,7 +22,7 @@ import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { privateWordsIn, digest, PRIVATE_WORD_DIGESTS, PRIVATE_RECORD_REF, BARE_RECORD_REF, PRIVATE_PR_REF, APPROVAL_TIME, NAMED_SERVICE, SHORT_HEX, ALLOWED_HEX, BOARD_ID, boardIdLines, STAGING_STORE_PATH, SHORT_STORE_REF, INTERNAL_PAPER_REF, PRIVATE_TREE_PATHS, shippedTextFiles, shippedPublishFiles, siteImageRefs, isPrivateTree } from './scrub-tokens.js';
+import { privateWordsIn, digest, PRIVATE_WORD_DIGESTS, PRIVATE_RECORD_REF, BARE_RECORD_REF, PRIVATE_PR_REF, APPROVAL_TIME, NAMED_SERVICE, SHORT_HEX, ALLOWED_HEX, BOARD_ID, TASK_ID, boardIdLines, STAGING_STORE_PATH, SHORT_STORE_REF, INTERNAL_PAPER_REF, PRIVATE_TREE_PATHS, shippedTextFiles, shippedPublishFiles, siteImageRefs, isPrivateTree } from './scrub-tokens.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const files = shippedTextFiles(ROOT);
@@ -194,7 +194,7 @@ testGroup('the shipped tree is scrubbed', () => {
     for (const f of others) for (const m of scrubText(f).match(SHORT_HEX) || []) if (!ALLOWED_HEX.has(m)) bad.push(`${f}: ${m}`);
     assert.deepStrictEqual(bad, []);
   });
-  test('no board item ids, dated staging/ paths, short store refs or internal paper refs (0.2.1)', () => {
+  test('no board item ids, internal task ids, dated staging/ paths, short store refs or internal paper refs (0.2.1)', () => {
     const bad = [];
     for (const f of others) {
       const text = scrubText(f);
@@ -205,12 +205,16 @@ testGroup('the shipped tree is scrubbed', () => {
     }
     assert.deepStrictEqual(bad, []);
   });
-  test('the board-id, staging and store-ref checks catch what they should and pass the generic forms', () => {
+  test('the board-id, task-id, staging and store-ref checks catch what they should and pass the generic forms', () => {
     assert.ok(BOARD_ID.test('closed under B-120') && BOARD_ID.test('(B-017)') && !BOARD_ID.test('ids (`B-001`, `B-002`)') && !BOARD_ID.test('every B-### in the body'));
+    const task = 'MB-' + '58';
+    assert.ok(TASK_ID.test('queued (' + task + ')') && TASK_ID.test('MB-' + '1') && !TASK_ID.test('EMET-TOOL-007') && !TASK_ID.test('B-120'));
     assert.deepStrictEqual(boardIdLines('src/x.js', 'a\n// see B-120\nb'), ['src/x.js:2']);
+    assert.deepStrictEqual(boardIdLines('CHANGELOG.md', 'queued (' + task + ')\n'), ['CHANGELOG.md:1']);
     assert.deepStrictEqual(boardIdLines('tests/x.test.js', "const ROW = '| B-031 | item |';"), []);
     assert.deepStrictEqual(boardIdLines('tests/x.test.js', ' * closed as B-031\n'), ['tests/x.test.js:1']);
     assert.deepStrictEqual(boardIdLines('tests/x.test.js', "testGroup('B-066 (1) - x', () => {"), ['tests/x.test.js:1']);
+    assert.deepStrictEqual(boardIdLines('tests/x.test.js', "testGroup('" + task + " withdraw', () => {"), ['tests/x.test.js:1']);
     assert.ok(STAGING_STORE_PATH.test('see staging/some-audit-2026-09.md') && !STAGING_STORE_PATH.test("'staging/': 'templates/STAGING.md'") && !STAGING_STORE_PATH.test('staging/close.md'));
     assert.ok(SHORT_STORE_REF.test('(observed, meta #83)') && SHORT_STORE_REF.test('EMET #12') && !SHORT_STORE_REF.test('EMET 0.2.1'));
     assert.ok(INTERNAL_PAPER_REF.test('(C1 admission paper §1a)') && INTERNAL_PAPER_REF.test("the admission gate's second read") && INTERNAL_PAPER_REF.test('(paper section 3.5)') && INTERNAL_PAPER_REF.test('(paper 3.2)') && !INTERNAL_PAPER_REF.test('threads, seeds, working papers, bootstrap'));

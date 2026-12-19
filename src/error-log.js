@@ -35,8 +35,8 @@ const ENTRY_KEYS = Object.freeze([
 // The slug is lowercase, hyphens only between alphanumerics, at most 40
 // characters, or 43 when a closed base is reopened as -2..-99. A bearer
 // (ghp_, sk-), a JWT, a URI, a space, or any other shape is unknown.
-// redactText leaves ghp_ and sk- unchanged, and a JWT whose signature is
-// shorter than 8 characters, so the grammar is the guard, not the scrub.
+// redactText masks a long sk- key. It leaves ghp_ unchanged, and a JWT whose
+// signature is shorter than 8 characters, so the grammar is still the guard.
 const SESSION_ID_RE = /^([0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))_([a-z0-9]+(?:-[a-z0-9]+)*)(?:_verbatim_part([1-9][0-9]{0,3}))?$/;
 const SESSION_SLUG_MAX = 43;
 const SUMMARY_KEYS = Object.freeze(['day', 'emet_code', 'tool', 'version', 'client_id', 'count']);
@@ -55,10 +55,21 @@ export function setErrorLogBackend(store) {
   backend = store;
 }
 
+let writeFailedAt = 0;
+const WRITE_FAILED_WINDOW_MS = 60000;
+
+/** One process-log line per minute. A failed write is not tried again. */
+function reportWriteFailed(now = Date.now()) {
+  if (writeFailedAt !== 0 && now - writeFailedAt < WRITE_FAILED_WINDOW_MS) return;
+  writeFailedAt = now;
+  console.error('error log write failed');
+}
+
 /** Test seam. The summary index decision is once per process. */
 export function _resetErrorLogForTests() {
   indexed = false;
   summaryKeepsClient = true;
+  writeFailedAt = 0;
 }
 
 export function useMemoryErrorLog() {
@@ -112,6 +123,11 @@ function callerTag(actor) {
   const clean = scrub(raw);
   if (clean !== raw) return 'unregistered';
   return raw;
+}
+
+/** The caller tag recordError stores. unregistered when the tag is not on the registry. */
+export function storedCallerTag(actor) {
+  return callerTag(actor);
 }
 
 async function roleOf(db, actor) {
@@ -366,7 +382,7 @@ export async function recordError(input = {}) {
         session_id: input.session_id
       });
     } catch {
-      console.error('error log write failed');
+      reportWriteFailed();
     }
   })();
   chain = chain.then(() => job, () => job);
@@ -375,7 +391,7 @@ export async function recordError(input = {}) {
 
 export function startErrorLogRotation() {
   const run = () => {
-    rotateErrorLog().catch(() => { console.error('error log write failed'); });
+    rotateErrorLog().catch(() => { reportWriteFailed(); });
   };
   const kick = setTimeout(run, 1000);
   if (kick.unref) kick.unref();

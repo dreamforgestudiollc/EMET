@@ -11,12 +11,16 @@ import { CLOSE_GATE_MERMAID, CLOSE_GATE_STEPS } from './close-gate-statechart.js
 import { PER_TAG_HANDOFF_MERMAID, PER_TAG_TIME_MERMAID, PER_TAG_HANDOFF_STEPS } from './per-tag-handoff-statechart.js';
 import { SUBKEY_SESSION_MERMAID, SUBKEY_SESSION_STEPS } from './subkey-session-statechart.js';
 import { RELOAD_AFTER_COMPACTION_MERMAID, RELOAD_AFTER_COMPACTION_STEPS } from './reload-after-compaction-statechart.js';
+import { LOAD_ID_CHECK_MERMAID, LOAD_ID_CHECK_STEPS } from './load-id-check-statechart.js';
+import { CLIENT_TAG_APPROVAL_MERMAID, CLIENT_TAG_APPROVAL_STEPS } from './client-tag-approval-statechart.js';
 import { SOURCE_SAVE_MERMAID, SOURCE_SAVE_STEPS } from './source-save-statechart.js';
 import { KEY_DOOR_MERMAID, KEY_DOOR_STEPS } from './key-door-statechart.js';
 import { CONSOLE_MERMAID, CONSOLE_STEPS } from './console-statechart.js';
 import { ADMIN_PASSWORD_MERMAID, ADMIN_PASSWORD_STEPS } from './admin-password-statechart.js';
 import { CONDENSE_MERMAID, CONDENSE_STEPS } from './condense-statechart.js';
+import { ERROR_LOG_READ_MERMAID, ERROR_LOG_READ_STEPS } from './error-log-read-statechart.js';
 import { AUTHORIZE_SCOPE_MERMAID, AUTHORIZE_SCOPE_STEPS } from './authorize-scope-statechart.js';
+import { SUPERSEDE_STATUS_MERMAID, SUPERSEDE_STATUS_STEPS } from './supersede-status-statechart.js';
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -78,6 +82,18 @@ export function statechartBody() {
       [RELOAD_AFTER_COMPACTION_MERMAID]
     ),
     section(
+      'Startup load id',
+      'EMET_LOAD_ID_CHECK is off unless it is warn or enforce. Warn reports a missing, unknown, or stale load_id and does not block. Enforce refuses that call before the write (EMET-SESS-015). A compact floor re-read issues or refreshes a receipt. HANDOFF and STATE are not rewritten. A session open with no load_id stays the startup_pages refusal.',
+      LOAD_ID_CHECK_STEPS,
+      [LOAD_ID_CHECK_MERMAID]
+    ),
+    section(
+      'Client tag approval',
+      'A connection may deny the unapproved pending tag it queued. That withdraws the pending row and keeps the denial. It does not approve the tag. decision approve from that connection is EMET-TOOL-007. Another client cannot approve or deny that tag. The owner can. The approvals record is not deleted.',
+      CLIENT_TAG_APPROVAL_STEPS,
+      [CLIENT_TAG_APPROVAL_MERMAID]
+    ),
+    section(
       'Authorize scopes',
       'Advertised scopes are emet.read and emet.write. emet.console is not advertised. The console requests that scope by itself. A request that carries emet.console beside emet.read or emet.write drops emet.console. A console consent mixed with an invite is refused. A grant does not carry emet.console together with emet.read or emet.write.',
       AUTHORIZE_SCOPE_STEPS,
@@ -103,9 +119,21 @@ export function statechartBody() {
     ),
     section(
       'Condensing a document',
-      'A write under half the size this session first saw is refused (EMET-DOC-025). The owner door, or a writer approval the owner has granted, can write the short revision when the call passes condense_approved and a reason. A bot or a sub-key without that approval is still refused. The owner password is not that approval. The prior revision stays in documents_history.',
+      'A write under half the size this session first saw, or under half its largest size in the last 24 hours, enters this chart. The owner door, or a writer approval the owner has granted for this document, can write that revision when the call passes condense_approved and a reason. A bot or a sub-key without that approval is still refused. The owner password is not that approval. The prior revision stays in documents_history.',
       CONDENSE_STEPS,
       [CONDENSE_MERMAID]
+    ),
+    section(
+      'Error log read',
+      'The owner report stays owner-only. A registered client can read a redacted summary, and the raw entries whose stored caller tag is that client\'s tag. A caller with no stored caller tag gets the summary and not raw rows. An unregistered or unauthenticated caller gets nothing from those views. The summary is an allowlist.',
+      ERROR_LOG_READ_STEPS,
+      [ERROR_LOG_READ_MERMAID]
+    ),
+    section(
+      'Record status',
+      'A current row becomes superseded in the same save that names it. The old row points at the new id and stays stored. It does not become current again. Nothing is deleted. EMET_SUPERSEDE_CHECK defaults to warn. The check needs metadata.subject and metadata.claim. A same-subject disagreement this save does not name is kept, and the receipt names the candidate ids. The warning does not block.',
+      SUPERSEDE_STATUS_STEPS,
+      [SUPERSEDE_STATUS_MERMAID]
     )
   ].join('\n');
 }

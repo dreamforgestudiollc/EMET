@@ -42,6 +42,11 @@ const remote = await import('../src/http-remote.js');
 const server = await new Promise((resolve) => {
   const listening = remote.app.listen(0, '127.0.0.1', () => resolve(listening));
 });
+// Argon2id under V8 coverage outlasts Node's 5s keep-alive. The next request
+// on that idle socket is ECONNRESET ("fetch failed") even though the server
+// is still up. Leave the test socket open for the whole suite.
+server.keepAliveTimeout = 120000;
+server.headersTimeout = 121000;
 const base = `http://127.0.0.1:${server.address().port}`;
 const audience = `${PUBLIC}/console/api`;
 

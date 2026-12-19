@@ -378,7 +378,16 @@ testGroup('(d) remembered client tags (the owner 2026-10-12)', () => {
     const a = actorFor({ sourceTag: null, clientId: 'gpt' });
     await att.preflight(c, a, { source: 'gpt-five', content: 'y' }, 'write_doc');
     assert.strictEqual(a.effectiveTag, 'gpt-five');
-    await assert.rejects(() => att.preflight(c, actorFor({ sourceTag: null, clientId: 'gpt' }), { source: 'chatgpt', content: 'z' }, 'write_doc'), /rename/);
+    await assert.rejects(
+      () => att.preflight(c, actorFor({ sourceTag: null, clientId: 'gpt' }), { source: 'chatgpt', content: 'z' }, 'write_doc'),
+      (err) => {
+        assert.match(err.message, /"chatgpt" is already approved\. Nothing was queued\./);
+        assert.doesNotMatch(err.message, /waits for/);
+        assert.doesNotMatch(err.message, /another client/);
+        return true;
+      }
+    );
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).pending.chatgpt, undefined);
   });
   test('an auto-generated tag is kept for good, never regenerated', async () => {
     const att = await fresh();
@@ -545,6 +554,338 @@ testGroup('WRITE_TOOLS matches the non-read-only tools', () => {
       if (prev === undefined) delete process.env.EMET_SUBKEYS;
       else process.env.EMET_SUBKEYS = prev;
     }
+  });
+});
+
+testGroup('a client may withdraw its own unapproved pending tag', () => {
+  const queuer = (extra = {}) => ({
+    personId: 'ada', ownerId: 'owner', clientId: 'client-a', grantId: 'g-a',
+    transport: 'http', authenticated: true, sourceTag: 'ada-host', sourceBasis: 'login',
+    scopes: ['emet.write'], ...extra
+  });
+
+  test('a stale rename pending on this client can be denied without the owner', async () => {
+    const att = await fresh();
+    const c = ctx();
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'old-tag', content: 'x' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'old-tag', decision: 'approve' });
+    await assert.rejects(
+      () => att.preflight(c, queuer({ grantId: 'g-a2' }), { source: 'stale-tag', content: 'rename' }, 'write_doc'),
+      /rename/
+    );
+    const pending = att.parseApprovals(c.deps.store.content).pending['stale-tag'];
+    assert.strictEqual(pending.kind, 'rename');
+    assert.strictEqual(pending.client_id, 'client-a');
+    const denied = await att.clientApprove(
+      c.deps,
+      queuer({ grantId: 'g-a2', effectiveTag: 'stale-tag', sourceTag: 'stale-tag' }),
+      'owner',
+      { tag: 'stale-tag', decision: 'deny' }
+    );
+    assert.strictEqual(denied.withdrawn, true);
+    const data = att.parseApprovals(c.deps.store.content);
+    assert.strictEqual(data.pending['stale-tag'], undefined);
+    assert.strictEqual(data.denied['stale-tag'].request.kind, 'rename');
+    assert.ok(data.approved['old-tag']);
+  });
+
+  test('own deny removes the pending tag and keeps the denial', async () => {
+    const att = await fresh();
+    const c = ctx();
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'stale-tag', content: 'rename me' }, 'write_doc'));
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).pending['stale-tag'].client_id, 'client-a');
+    const denied = await att.clientApprove(c.deps, queuer(), 'patron', { tag: 'stale-tag', decision: 'deny' });
+    assert.strictEqual(denied.decision, 'deny');
+    assert.strictEqual(denied.withdrawn, true);
+    assert.match(denied.by, /^self-withdraw \(client-a\)$/);
+    const data = att.parseApprovals(c.deps.store.content);
+    assert.strictEqual(data.pending['stale-tag'], undefined);
+    assert.strictEqual(data.denied['stale-tag'].request.client_id, 'client-a');
+    assert.strictEqual(data.approved['stale-tag'], undefined);
+    await assert.rejects(
+      () => att.clientApprove(c.deps, queuer(), 'patron', { tag: 'stale-tag', decision: 'deny' }),
+      (err) => {
+        assert.strictEqual(err.attributionRefusal, true);
+        assert.strictEqual(err.withdrawn, undefined);
+        return true;
+      }
+    );
+    assert.strictEqual(c.deps.store.writes, 2);
+    assert.match(att.parseApprovals(c.deps.store.content).denied['stale-tag'].by, /^self-withdraw \(client-a\)$/);
+  });
+
+  test('a pending rename cannot delete another client\'s approved tag', async () => {
+    const att = await fresh();
+    const c = ctx();
+    const other = queuer({ clientId: 'client-y', grantId: 'g-y', personId: 'bea' });
+    await assert.rejects(() => att.preflight(c, other, { source: 'taken', content: 'yours' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'taken', decision: 'approve' });
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'old-tag', content: 'mine' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'old-tag', decision: 'approve' });
+    const before = att.parseApprovals(c.deps.store.content);
+    await assert.rejects(
+      () => att.preflight(c, queuer({ grantId: 'g-a2' }), { source: 'taken', content: 'claim' }, 'write_doc'),
+      (err) => {
+        assert.match(err.message, /belongs to another client and is already approved/);
+        assert.match(err.message, /Nothing was queued/);
+        assert.doesNotMatch(err.message, /waits for/);
+        return true;
+      }
+    );
+    const queued = att.parseApprovals(c.deps.store.content);
+    assert.strictEqual(queued.pending.taken, undefined);
+    assert.strictEqual(queued.approved.taken.by, before.approved.taken.by);
+    await assert.rejects(
+      () => att.clientApprove(c.deps, queuer(), 'patron', { tag: 'taken', decision: 'deny' }),
+      (err) => {
+        assert.strictEqual(err.attributionRefusal, true);
+        assert.strictEqual(err.withdrawn, undefined);
+        return true;
+      }
+    );
+    const after = att.parseApprovals(c.deps.store.content);
+    assert.strictEqual(after.approved.taken.by, before.approved.taken.by);
+    assert.strictEqual(after.denied.taken, undefined);
+    assert.strictEqual(after.pending.taken, undefined);
+  });
+
+  test('a pending row cannot overwrite an owner denial or report withdrawn', async () => {
+    const att = await fresh();
+    const c = ctx();
+    const other = queuer({ clientId: 'client-y', grantId: 'g-y', personId: 'bea' });
+    await assert.rejects(() => att.preflight(c, other, { source: 'gone', content: 'no' }, 'write_doc'));
+    const denied = await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'gone', decision: 'deny' });
+    assert.strictEqual(denied.withdrawn, undefined);
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'old-tag', content: 'mine' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'old-tag', decision: 'approve' });
+    await assert.rejects(
+      () => att.preflight(c, queuer({ grantId: 'g-a2' }), { source: 'gone', content: 'claim' }, 'write_doc'),
+      (err) => {
+        assert.match(err.message, /was denied as a client on this store/);
+        assert.doesNotMatch(err.message, /waits for/);
+        return true;
+      }
+    );
+    const queued = att.parseApprovals(c.deps.store.content);
+    assert.strictEqual(queued.pending.gone, undefined);
+    assert.match(queued.denied.gone.by, /^owner \(patron\)$/);
+    const planted = att.renderApprovals({
+      ...queued,
+      pending: {
+        ...queued.pending,
+        gone: { client_id: 'client-a', grant_id: 'g-a', kind: 'rename', first_seen: '2026-12-01T00:00:00.000Z' }
+      }
+    });
+    c.deps.store.content = planted;
+    att._resetForTests();
+    await assert.rejects(
+      () => att.clientApprove(c.deps, queuer(), 'patron', { tag: 'gone', decision: 'deny' }),
+      (err) => {
+        assert.strictEqual(err.attributionRefusal, true);
+        assert.strictEqual(err.withdrawn, undefined);
+        return true;
+      }
+    );
+    const after = att.parseApprovals(c.deps.store.content);
+    assert.match(after.denied.gone.by, /^owner \(patron\)$/);
+    assert.ok(after.pending.gone, 'the planted pending row is not withdrawn');
+    assert.notStrictEqual(after.denied.gone.by, 'self-withdraw (client-a)');
+  });
+
+  test('a stale peek cannot withdraw a tag the compare-and-set sees as already approved', async () => {
+    const att = await fresh();
+    const c = ctx();
+    const pendingOnly = att.renderApprovals({
+      approved: {},
+      pending: { taken: { client_id: 'client-a', grant_id: 'g-a', kind: 'rename', first_seen: '2026-12-01T00:00:00.000Z' } },
+      denied: {},
+      clients: {}
+    });
+    const both = att.renderApprovals({
+      approved: { taken: { by: 'owner (patron)', at: '2026-12-01T00:00:00.000Z', request: { client_id: 'client-y' } } },
+      pending: { taken: { client_id: 'client-a', grant_id: 'g-a', kind: 'rename', first_seen: '2026-12-01T00:00:00.000Z' } },
+      denied: {},
+      clients: {}
+    });
+    c.deps.store.content = pendingOnly;
+    c.deps.store.version = 1;
+    await att.preflight(c, queuer(), {}, 'recall');
+    c.deps.store.content = both;
+    await assert.rejects(
+      () => att.clientApprove(c.deps, queuer(), 'patron', { tag: 'taken', decision: 'deny' }),
+      (err) => {
+        assert.strictEqual(err.attributionRefusal, true);
+        assert.strictEqual(err.withdrawn, undefined);
+        return true;
+      }
+    );
+    const after = att.parseApprovals(c.deps.store.content);
+    assert.strictEqual(after.approved.taken.by, 'owner (patron)');
+    assert.strictEqual(after.approved.taken.request.client_id, 'client-y');
+    assert.strictEqual(after.denied.taken, undefined);
+  });
+
+  test('own approve is still refused and the pending tag stays', async () => {
+    const att = await fresh();
+    const c = ctx();
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'stale-tag', content: 'x' }, 'write_doc'));
+    await assert.rejects(
+      () => att.clientApprove(c.deps, queuer(), 'patron', { tag: 'stale-tag', decision: 'approve' }),
+      (err) => {
+        assert.match(err.message, /only the owner/);
+        assert.strictEqual(err.attributionRefusal, true);
+        return true;
+      }
+    );
+    const sameTag = queuer({ effectiveTag: 'stale-tag', sourceTag: 'stale-tag' });
+    await assert.rejects(
+      () => att.clientApprove(c.deps, sameTag, 'patron', { tag: 'stale-tag', decision: 'approve' }),
+      (err) => {
+        assert.match(err.message, /its own approval/);
+        assert.strictEqual(err.attributionRefusal, true);
+        return true;
+      }
+    );
+    assert.ok(att.parseApprovals(c.deps.store.content).pending['stale-tag']);
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).approved['stale-tag'], undefined);
+  });
+
+  test('the connection that looks like the owner still cannot approve the tag it queued, and can deny it', async () => {
+    const att = await fresh();
+    const c = ctx();
+    const host = ownerHost({ sourceBasis: undefined, grantId: 'g-host', clientId: 'shared-host' });
+    await assert.rejects(() => att.preflight(c, host, { source: 'newbot', content: 'x' }, 'write_doc'));
+    const again = ownerHost({ sourceBasis: undefined, grantId: 'g-host', clientId: 'shared-host' });
+    await assert.rejects(
+      () => att.clientApprove(c.deps, again, 'patron', { tag: 'newbot', decision: 'approve' }),
+      (err) => {
+        assert.match(err.message, /queued the request/);
+        assert.strictEqual(err.attributionRefusal, true);
+        return true;
+      }
+    );
+    assert.ok(att.parseApprovals(c.deps.store.content).pending.newbot);
+    const withdrawn = await att.clientApprove(c.deps, again, 'patron', { tag: 'newbot', decision: 'deny' });
+    assert.strictEqual(withdrawn.withdrawn, true);
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).pending.newbot, undefined);
+    assert.match(att.parseApprovals(c.deps.store.content).denied.newbot.by, /^self-withdraw \(shared-host\)$/);
+  });
+
+  test('another client cannot approve or deny the pending tag', async () => {
+    const att = await fresh();
+    const c = ctx();
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'stale-tag', content: 'x' }, 'write_doc'));
+    const other = queuer({ clientId: 'client-b', grantId: 'g-b', personId: 'bea' });
+    for (const decision of ['approve', 'deny']) {
+      await assert.rejects(
+        () => att.clientApprove(c.deps, other, 'patron', { tag: 'stale-tag', decision }),
+        (err) => {
+          assert.match(err.message, /only the owner/);
+          assert.strictEqual(err.attributionRefusal, true);
+          return true;
+        }
+      );
+    }
+    const sameGrant = ownerHost({ clientId: 'other', grantId: 'g-a' });
+    await assert.rejects(
+      () => att.clientApprove(c.deps, sameGrant, 'patron', { tag: 'stale-tag', decision: 'deny' }),
+      /queued the request/
+    );
+    await assert.rejects(
+      () => att.clientApprove(c.deps, sameGrant, 'patron', { tag: 'stale-tag', decision: 'approve' }),
+      /queued the request/
+    );
+    assert.ok(att.parseApprovals(c.deps.store.content).pending['stale-tag']);
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).denied['stale-tag'], undefined);
+  });
+
+  test('the owner on another connection can still approve or deny a pending tag', async () => {
+    const att = await fresh();
+    const c = ctx();
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'stale-tag', content: 'x' }, 'write_doc'));
+    const owner = ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' });
+    const denied = await att.clientApprove(c.deps, owner, 'patron', { tag: 'stale-tag', decision: 'deny' });
+    assert.strictEqual(denied.decision, 'deny');
+    assert.strictEqual(denied.withdrawn, undefined);
+    assert.match(denied.by, /^owner \(patron\)$/);
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).pending['stale-tag'], undefined);
+    const approved = await att.clientApprove(c.deps, owner, 'patron', { tag: 'stale-tag', decision: 'approve' });
+    assert.strictEqual(approved.decision, 'approve');
+    assert.ok(att.parseApprovals(c.deps.store.content).approved['stale-tag']);
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).denied['stale-tag'], undefined);
+  });
+
+  test('a remembered client cannot deny a tag the owner already approved', async () => {
+    const att = await fresh();
+    const c = ctx();
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'stale-tag', content: 'x' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'stale-tag', decision: 'approve' });
+    await assert.rejects(
+      () => att.clientApprove(c.deps, queuer(), 'patron', { tag: 'stale-tag', decision: 'deny' }),
+      /only the owner|queued the request|its own approval/
+    );
+    assert.ok(att.parseApprovals(c.deps.store.content).approved['stale-tag']);
+  });
+
+  test('a rename onto an approved or denied tag does not say it waits for approval', async () => {
+    const att = await fresh();
+    const c = ctx();
+    const other = queuer({ clientId: 'client-y', grantId: 'g-y', personId: 'bea' });
+    await assert.rejects(() => att.preflight(c, other, { source: 'taken', content: 'yours' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'taken', decision: 'approve' });
+    await assert.rejects(() => att.preflight(c, other, { source: 'gone', content: 'no' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'gone', decision: 'deny' });
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'old-tag', content: 'mine' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'old-tag', decision: 'approve' });
+    await assert.rejects(
+      () => att.preflight(c, queuer({ grantId: 'g-a2' }), { source: 'fresh-tag', content: 'rename' }, 'write_doc'),
+      /is a rename and waits for the owner to approve it/
+    );
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).pending['fresh-tag'].kind, 'rename');
+    await assert.rejects(
+      () => att.preflight(c, queuer({ grantId: 'g-a2' }), { source: 'taken', content: 'claim' }, 'write_doc'),
+      (err) => {
+        assert.match(err.message, /"taken" belongs to another client and is already approved\. Nothing was queued\./);
+        assert.doesNotMatch(err.message, /waits for/);
+        return true;
+      }
+    );
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).pending.taken, undefined);
+    assert.ok(att.parseApprovals(c.deps.store.content).approved.taken);
+    await assert.rejects(
+      () => att.preflight(c, queuer({ grantId: 'g-a2' }), { source: 'gone', content: 'claim' }, 'write_doc'),
+      (err) => {
+        assert.match(err.message, /"gone" was denied as a client on this store; it may read only\./);
+        assert.doesNotMatch(err.message, /waits for/);
+        return true;
+      }
+    );
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).pending.gone, undefined);
+    assert.match(att.parseApprovals(c.deps.store.content).denied.gone.by, /^owner \(patron\)$/);
+  });
+
+  test('an approved tag with no recorded client_id says it is already approved', async () => {
+    const att = await fresh();
+    const c = ctx();
+    await assert.rejects(() => att.preflight(c, queuer(), { source: 'old-tag', content: 'mine' }, 'write_doc'));
+    await att.clientApprove(c.deps, ownerHost({ clientId: 'claude-phone', grantId: 'g-phone' }), 'patron', { tag: 'old-tag', decision: 'approve' });
+    await att.mutateApprovals(c.deps, (d) => {
+      d.approved.orphan = { by: 'owner (patron)', at: '2026-12-01T00:00:00.000Z' };
+      return true;
+    });
+    const stored = att.parseApprovals(c.deps.store.content);
+    assert.strictEqual(stored.approved.orphan.client_id, undefined);
+    assert.strictEqual(stored.approved.orphan.request, undefined);
+    await assert.rejects(
+      () => att.preflight(c, queuer({ grantId: 'g-a2' }), { source: 'orphan', content: 'claim' }, 'write_doc'),
+      (err) => {
+        assert.match(err.message, /"orphan" is already approved\. Nothing was queued\./);
+        assert.doesNotMatch(err.message, /belongs to another client/);
+        assert.doesNotMatch(err.message, /waits for/);
+        return true;
+      }
+    );
+    assert.strictEqual(att.parseApprovals(c.deps.store.content).pending.orphan, undefined);
   });
 });
 

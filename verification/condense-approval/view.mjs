@@ -1,4 +1,7 @@
-/** Reader labels for an owner-approved condense. */
+/** Reader labels for an owner-approved condense.
+ * Entry is a write under the session floor or the 24 hour peak floor.
+ * A write under neither floor is not this chart. No extra state.
+ */
 
 export const title = "Condensing a document";
 

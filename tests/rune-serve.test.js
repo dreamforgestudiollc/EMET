@@ -2,6 +2,8 @@
  * One tool per active RUNE. The call returns the code and does not run it.
  * A kept result is sealed on the write path already in use.
  */
+// The claimed-tag path refuses on 2026-12-15. These checks are about the seal, so the path stays open.
+process.env.EMET_CLAIMED_TAG_KILL_DATE = '2099-01-01';
 import { test, testGroup, summary } from './harness.js';
 import assert from 'assert';
 import fs from 'fs';

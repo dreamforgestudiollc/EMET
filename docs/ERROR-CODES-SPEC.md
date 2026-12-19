@@ -14,7 +14,7 @@ An error that reaches the caller with no registered code is `EMET-INT-001`.
 
 A failed log write still returns the original error. The process log hears only the fixed line `error log write failed`.
 
-A row stores the time, the code, the class code, the tool name, the version, the transport, the caller tag when that tag is registered, the role (`owner` or `guest`), a correlation id, and a count. It does not store argument values or names, message text, memory or document content, document ids or titles, area or page names, person names or ids, email addresses, IP addresses, tokens, passphrases, client secrets, query strings, or stack traces.
+A row stores the time, the code, the class code, the tool name, the version, the transport, the caller tag when that tag is registered, the role (`owner` or `guest`), a correlation id, and a count. It also stores `client_id`, `grant_id`, and `door`. It stores a session id only on `emet_session_close`. It does not store argument values or names, message text, memory or document content, document ids or titles, area or page names, person names or ids, email addresses, IP addresses, tokens, passphrases, client secrets, query strings, or stack traces.
 
 ## The report
 
@@ -42,9 +42,21 @@ The calling assistant may send this report only after showing the report to its 
 
 This is an owner decision added after the report was specified as a draft the person sends. The server stays free of SMTP and of any network call on this path.
 
+## The client summary
+
+`view` `summary` and `view` `own` are reads on the same tool. They do not add a tool. With no `view`, or `view` `report`, the owner report above is unchanged, including `EMET-AUTH-038`.
+
+A registered client is an authenticated caller whose source tag is on the registry `recordError` already uses (`EMET_SOURCE_TAGS`, plus a tag approved in `emet/CLIENT_APPROVALS.md` once that record is loaded). That tag is the `caller` field stored on the row. `view` `summary` returns `emet_code`, `count`, `tool`, `first_seen`, `last_seen`, and day buckets (`day`, `emet_code`, `tool`, `count`). Those names are the allowlist. `tool` is a registered tool name, including the sub-key tools, or `unknown`. A caller-chosen name that is not on that list is not copied. The code is still counted. A field that is not on the allowlist is not copied, including caller tags, document names, document content, message text, key ids, session ids, grant ids, client ids, and addresses.
+
+`view` `own` returns the operational fields of the rows whose `caller` is that tag: time, code, tool, transport, caller, role, client id, grant id, door, session id, and correlation id. Another caller's rows are not included. A caller the log would store as `unregistered` has no attribution key. The owner door can still read the summary. On `view` `own` that caller receives the summary and not raw rows. An unregistered or unauthenticated caller receives `EMET-AUTH-047` ("The error summary is for a registered client."), not the summary and not an empty list of someone else's rows.
+
+Both client views keep rows whose time is inside 90 days. An older row is left out even if rotation has not removed it yet. The views do not write, do not change the 10,000 entry cap, and do not change the daily summary rollup. `since`, `codes`, `correlation_id`, and `limit` still apply only to the owner report.
+
+The door is on `/statechart` and in [error-log-read-statechart.md](error-log-read-statechart.md).
+
 ## Condense approval
 
-`EMET-DOC-025` is still the refusal when a write would leave a document under half the size this session first saw. `EMET-DOC-090` is that same write when `condense_approved` is true and the approval is missing, not granted yet, names another document, or has no reason. The owner door does not need `writer_approval_id`. A bot tag, including the hub and any `hubbot-*` tag, stays on `EMET-DOC-025` when it uses the owner password, and nothing is written. A condense grant must name the document (`doc_id` on `emet_client_approve` when `decision` is `prepare`). the owner approves it on `/owner/chooser` and no access code is minted. A writer approval condenses only the document it names. The registry table is [ERROR-CODES.md](ERROR-CODES.md).
+`EMET-DOC-025` is still the refusal when a write would leave a document under half the size this session first saw. `EMET-DOC-026` is still the refusal when a write would leave it under half its largest size in the last 24 hours. `EMET-DOC-090` is either of those writes when `condense_approved` is true and the approval is missing, not granted yet, names another document, or has no reason. The owner door does not need `writer_approval_id`. A granted approval covers both floors. A bot tag, including the hub and any `hubbot-*` tag, stays on `EMET-DOC-025` or `EMET-DOC-026` when it uses the owner password, and nothing is written. A condense grant must name the document (`doc_id` on `emet_client_approve` when `decision` is `prepare`). the owner approves it on `/owner/chooser` and no access code is minted. A writer approval condenses only the document it names. The registry table is [ERROR-CODES.md](ERROR-CODES.md). The `EMET-DOC-026` row still means the peak refusal. The approval does not change that code.
 
 ## Unregistered saves
 

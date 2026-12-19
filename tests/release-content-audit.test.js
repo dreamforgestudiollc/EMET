@@ -101,6 +101,7 @@ const SURFACES = [
   'RELEASE_NOTES-0.3.8.md',
   'RELEASE_NOTES-0.3.9.md',
   'RELEASE_NOTES-0.4.0.md',
+  'RELEASE_NOTES-0.5.0.md',
   'package.json',
   'server.json',
   '.env.example',

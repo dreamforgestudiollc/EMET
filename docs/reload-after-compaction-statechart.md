@@ -40,3 +40,5 @@ A close whose transcript has no exchanges warns, and the same sentence is listed
 `does_not_block` is true on every report. `block_enabled` is false. `EMET_CONTINUITY_CURRENCY_BLOCK` is reserved and is not applied. Setting it does not block.
 
 The executable check is `reloadAfterCompactionStep` in `src/reload-after-compaction-statechart.js`. `handoffMutated`, `stateMutated`, `deleted`, and `blocked` stay false.
+
+The startup `load_id` door is separate. `EMET_LOAD_ID_CHECK` is off unless it is `warn` or `enforce`. That door can refuse a write. This one does not. See [load-id-check-statechart.md](load-id-check-statechart.md).

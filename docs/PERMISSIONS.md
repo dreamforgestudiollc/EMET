@@ -44,14 +44,14 @@ Of the 38 tools (`EMET_SUBKEYS=1` adds the five sub-key tools below, for 43; wit
 
 - **15 are read-only.** `emet_gaps`, `emet_page`, `emet_pages`, `emet_page_lint`, `emet_error_report`, `emet_floor`, `recall`, `semantic_recall`,
   `corpus_recall`, `query_layer`, `query_transcripts`, `read_doc`, `read_doc_history`, `list_docs`,
-  `validate_doc`. These cannot change the store under any arguments. `emet_page`, `emet_pages`, and `emet_page_lint` are owner-only views: they compute a topic page and never write it back. `emet_error_report` is owner-only and reads the operational error log. It sends nothing.
+  `validate_doc`. These cannot change the store under any arguments. `emet_page`, `emet_pages`, and `emet_page_lint` are owner-only views: they compute a topic page and never write it back. `emet_error_report` reads the operational error log and sends nothing. With no view, or view report, it is owner-only. view summary and view own are the registered-client reads: a redacted summary, and that caller's own entries.
 - **13 are additive writes.** `emet_initialize` (it provisions a missing board), `save_to_layer`, `revise_memory`, `save_transcript`,
   `revise_transcript`, `emet_session_open`, `emet_transcript_append`, `emet_session_close` (it
   records blocked attempts), `rename_doc`, `accept_nonconformance`, `write_doc_begin`, `write_doc_append`, `write_doc_abort`. They add; they do not remove or replace. A staged begin or append changes only the server's own stage, not the current document.
   `emet_session_open` still needs the `emet.write` scope, because it stamps the drop list a board edit trusts.
   `emet_initialize` stays a read.
 - **8 can replace what is already there, or hand out access.** `write_doc`, `write_doc_commit`, `patch_doc`, `restore_doc`, `emet_setup_complete`,
-  `emet_invite_create`, `emet_member_access_create`, `emet_client_approve` (it admits or refuses a new client).
+  `emet_invite_create`, `emet_member_access_create`, `emet_client_approve` (it admits or refuses a new client; the connection that queued an unapproved pending tag may deny that tag, which keeps the denial and does not approve it).
   Prior versions of a document are archived to the history
   collection first, but the visible content a person may be relying on is replaced. A code that grants access
   is marked the same way: it is not a harmless add.

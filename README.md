@@ -23,10 +23,10 @@ See also: [CHANGELOG](CHANGELOG.md) · [CONTRIBUTING](CONTRIBUTING.md) · [SECUR
 - **Bot-team backup (optional).** Off unless the first-run interview records yes. Yes is the recommended choice. The recipe and the recovery template ship as the bundled bot-team-backup GEM. EMET does not copy prompts or settings itself, and secret values are never stored.
 - **Client-side GEM execution.** A GEM may declare a tool. EMET does not run that computation. EMET verifies the record, not the computation. The client runs the tool, and what is written back is checked the same way as any other write.
 - **Released flag.** A GEM is seated only when its released flag is the boolean true. Any other value is refused. A missing flag is refused except for a legacy manifest pinned by id, version, and file digests.
-- **Per-client attribution and approvals.** Every write is attributed to the client that made it. A new client is read-limited until it is approved. The approval is recorded.
-- **Error codes and problem reports.** Every error carries a stable `EMET-<AREA>-<NNN>` code. An operational error log keeps 10,000 entries or 90 days, plus daily summaries. The owner-only `emet_error_report` returns the report and an email draft that you send yourself. See [Reporting a problem](#reporting-a-problem).
+- **Per-client attribution and approvals.** Every write is attributed to the client that made it. A new client is read-limited until it is approved. The approval is recorded. The connection that queued an unapproved pending tag may deny that tag with `emet_client_approve`. That withdraws the pending row and keeps the denial. It is not an approval. The same connection cannot approve its own tag.
+- **Error codes and problem reports.** Every error carries a stable `EMET-<AREA>-<NNN>` code. An operational error log keeps 10,000 entries or 90 days, plus daily summaries. `emet_error_report` is read-only. With no `view`, or `view` `report`, the owner report returns the report and an email draft that you send yourself. `view` `summary` returns a redacted summary to a registered client. `view` `own` returns that client's own entries. See [Reporting a problem](#reporting-a-problem).
 - **verify-emet and the feature map.** `npm run verify` runs `scripts/verify-emet.mjs` from a checkout. It starts EMET in a temporary directory on the in-memory test database, with no `.env`, and drives every registered tool. A tool that needs a service a plain install does not have is reported as a gap. A run whose only problems are gaps exits 3. A failed tool exits 1. The map is [docs/features/README.md](docs/features/README.md).
-- **MIT.** Version 0.4.0. EMET is still 0.x: stored document shapes may change before 1.0. Pin a version if you depend on them.
+- **MIT.** Version 0.5.0. EMET is still 0.x: stored document shapes may change before 1.0. Pin a version if you depend on them.
 - **Roadmap.** What is proposed, planned, or a later phase is [docs/ROADMAP.md](docs/ROADMAP.md). An item there is not built unless it says so. Upcoming work is labeled Proposed, Planned, or Later phase. Discussion is in [GitHub issues](https://github.com/dreamforgestudiollc/EMET/issues).
 
 The store has one owner, and other people can join only through the optional Guest
@@ -667,12 +667,14 @@ removed a second document door in `setup.js`.
 
 Inside the door, in order:
 
-- **Secrets are masked before anything is stored or hashed** (`src/redact.js`): the literal
+- **Secrets are masked before anything is stored or hashed** (`src/redact.js`): the rules are `uri-credentials`, `bearer`, `jwt`, `sk-key`, `chooser-link`, `subkey`, and `key-value`. The literal
   values of secret-bearing environment variables (including `EMET_SUBKEY_PEPPER`), credentials inside URIs, bearer tokens, JWTs,
+  an `sk-` key of at least 16 characters after the prefix,
   and `key: value` pairs whose key names a secret become `*****`. The mask is visible on
   purpose, the receipt's `redacted` reports the number of spans **this write changed** (text
   already carrying the mask is left alone and not counted, so a read-modify-write of a document
   reports zero for the masks it already held), and the same scrubber wraps every rendered log line.
+- **A correction supersedes the old row in the same save.** Pass `supersedes` on `save_to_layer`. The old row stays stored and points at the new id. Nothing is deleted. The `parents_marked` receipt includes the first 80 characters of each marked parent row's content. The warn check needs `metadata.subject` and `metadata.claim`. A save with no `metadata.subject` is not checked.
 - **The source tag is decided here**, not by the caller over HTTP. Document, transcript, and
   memory writes use the tag bound at approval. On stdio it is the caller's exact registered
   tag, else the environment default marked `source_defaulted: true`, else `null` marked
@@ -799,7 +801,7 @@ write_doc_commit
 
 **Retained revisions** — every document write archives the prior copy; `read_doc_history` lists
 what is retained for a document and returns any retained revision in full, re-hashed against its
-stored digest. Retention that nothing could read back was a promise without a witness.
+stored digest. A list that does not fit is paged. `page.next_offset` is the next revision index, in version order. `page.has_more` is false on the last page. `page.total_versions` is the number of retained revision rows. `after_version` walks the same list. A list that fits, and a call with no offset, is unchanged. An `offset` that is not a whole number, an `offset` past the retained list, and `offset` together with `after_version` are refused (`EMET-DOC-091`). Nothing is returned. Retention that nothing could read back was a promise without a witness.
 
 **One reader for the second tier** — `query_transcripts` reads the live transcript store and the
 legacy exchange archive (rows written by earlier hosts, before the transcript store existed)
@@ -827,6 +829,10 @@ allowed but must keep exactly the same exchange numbers.
 **Continuity currency** — `EMET_CONTINUITY_CURRENCY` is off unless it is `1`. With it on, initialize and session open add `continuity_currency`. A lag warns and does not block. The server does not rewrite HANDOFF or STATE. When `EMET_TAG_HANDOFFS` is `warn` or `enforce`, that reading also carries `handoff_view`, `own_handoff`, and `stale_open`. An open session with material work is an in-progress line. It is not a lag. `EMET_HANDOFF_AGING_DAYS` defaults to 7. `EMET_STALE_OPEN_HOURS` defaults to 24. Material episodic rows written before `2026-09-27T00:00:00.000Z` with no registered source are `legacy_pre_attribution` and do not make the overall check warn. A newer untagged row still warns. A stamp that is not the view in force says to re-read the handoff view. `EMET-CFG-015` is the per-tag flag on with `EMET_HUB_TAG` unset. Nothing is refused because a handoff is stale.
 
 **Reload after compaction** — a chat summary is not the continuity record. After any compaction or summary, and before multi-step work, re-run `emet_initialize` for every page and work from HANDOFF and STATE. The rule is on every initialize. With `EMET_CONTINUITY_CURRENCY` set to `1`, a compaction without a fresh initialize, a session that resumes after `EMET_RELOAD_GAP_HOURS` (default 6) without one, a write against a stale HANDOFF or STATE version, and a close with no transcript append each add `reload_after_compaction`. `does_not_block` is true. `EMET_CONTINUITY_CURRENCY_BLOCK` is not applied. The server does not rewrite HANDOFF or STATE. The diagram is [docs/reload-after-compaction-statechart.md](docs/reload-after-compaction-statechart.md).
+
+**Same-step supersede.** When you learn a correction, pass `supersedes` on that `save_to_layer` call, with `metadata.subject` and `metadata.claim`. The warn check needs those two fields. A save with no `metadata.subject` is not checked. The old row is marked superseded in that call and points at the new id. It stays stored. Nothing is deleted. `EMET_SUPERSEDE_CHECK` defaults to warn. A same-subject disagreement the save does not name comes back with the candidate ids and does not block. `off`, `0`, `false`, and a blank value are quiet. `enforce`, `true`, `1`, and any other value fall back to warn. stderr names each unrecognized value once per process. `emet_status` and startup include that value on every call. The diagram is [docs/supersede-status-statechart.md](docs/supersede-status-statechart.md).
+
+**Startup load id.** `EMET_LOAD_ID_CHECK` is off unless it is `warn` or `enforce`. Warn reports a missing, unknown, or stale `load_id` and does not block. Enforce refuses that write (`EMET-SESS-015`) and nothing is written. A compact `emet_floor` call refreshes a complete `load_id` or issues a `floor-` receipt. That receipt is not a startup page load. `emet_session_open` still needs the `load_id` from `emet_initialize`. Host paste-ins are in `host-integrations/`. The diagram is [docs/load-id-check-statechart.md](docs/load-id-check-statechart.md).
 
 **During the session** — `emet_transcript_append` after every reply, one exchange at a time.
 Every write tool also takes `session_id` and `exchange`, and returns `session_graph.next`, the
@@ -860,7 +866,7 @@ enforcement: what is actually auto-approved is a host-side setting. See
 
 ## Reporting a problem
 
-`emet_error_report` is owner-only and read-only. It reads the operational error log and returns the full report, a `mailto:` draft, and a structured email `{to, subject, body_text, short_id, version}`. EMET does not send mail and does not open a network connection for this tool.
+`emet_error_report` is read-only. With no `view`, or `view` `report`, it is owner-only. It reads the operational error log and returns the full report, a `mailto:` draft, and a structured email `{to, subject, body_text, short_id, version}`. EMET does not send mail and does not open a network connection for this tool. `view` `summary` returns a redacted summary to a registered client: code, count, tool, first seen, last seen, and day. The tool value is a registered tool name, including a sub-key tool, or unknown. A caller-chosen name is not copied. `view` `own` returns that client's own entries, filtered by the caller tag the log already stores. A caller with no stored caller tag gets the summary only. An unregistered or unauthenticated caller is refused.
 
 Read the report first. The draft is addressed to `EMET_REPORT_EMAIL`. When that variable is unset, the address is `dreamforgestudio@mail.grokbot.com`, the address in `src/error-report.js`. Set it to your own address to keep reports in house. Set it to an empty string, or to anything other than one plain address, and the tool returns the report and no email.
 

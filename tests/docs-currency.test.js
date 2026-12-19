@@ -163,14 +163,14 @@ testGroup('the roadmap names what is already live', () => {
   test('the status date, the site, npm, and the 0.3.0 topic-page tools are current', () => {
     const road = read('docs/ROADMAP.md');
     const site = read('site/index.html');
-    assert.ok(road.startsWith('# EMET — Next Steps and Proposed Features\n\nStatus as of 2026-12-02'));
+    assert.ok(road.startsWith('# EMET — Next Steps and Proposed Features\n\nStatus as of 2026-12-19'));
     assert.ok(!road.includes('Public landing page (parked)'));
     assert.ok(road.includes('**Public landing page and npm package (live).**'));
     assert.ok(road.includes('the public site and the npm package `@dreamforgestudiollc/emet` are published'));
     assert.ok(road.includes('Topic pages shipped in 0.3.0: `emet_page`, `emet_pages`, and `emet_page_lint`.'));
     assert.ok(road.includes('`emet_page_lint` shipped in 0.3.0'));
-    assert.ok(site.includes('Status as of 2026-12-02'));
-    assert.ok(site.includes('Its status date is 2026-12-02.'));
+    assert.ok(site.includes('Status as of 2026-12-19'));
+    assert.ok(site.includes('Its status date is 2026-12-19.'));
     assert.ok(!site.includes('2026-10-11'));
   });
 });
@@ -382,6 +382,36 @@ testGroup('hosted-deployment comments do not name the old host', () => {
       if (fs.readFileSync(file, 'utf8').includes('Railway EMET')) hits.push(path.relative(ROOT, file));
     }
     assert.deepStrictEqual(hits, []);
+  });
+});
+
+testGroup('0.5.0 docs name the current error views, paging, and settings', () => {
+  test('README and the errors feature page do not call emet_error_report owner-only without the client views', () => {
+    const readme = read('README.md');
+    const errors = read('docs/features/errors.md');
+    assert.equal(/owner-only `emet_error_report`/.test(readme), false);
+    assert.equal(/`emet_error_report` is owner-only and read-only/.test(readme), false);
+    assert.equal(/`emet_error_report` is owner-only and read-only/.test(errors), false);
+    for (const text of [readme, errors]) {
+      assert.ok(text.includes('view') && text.includes('summary') && text.includes('own'));
+      assert.match(text, /registered client/);
+    }
+    assert.ok(readme.includes('`view` `summary`'));
+    assert.ok(readme.includes('`view` `own`'));
+  });
+
+  test('README names history paging, the load id check, same-step supersede, and a pending-tag withdraw', () => {
+    const readme = read('README.md');
+    assert.ok(readme.includes('page.next_offset'));
+    assert.ok(readme.includes('page.has_more'));
+    assert.ok(readme.includes('page.total_versions'));
+    assert.ok(readme.includes('EMET-DOC-091'));
+    assert.ok(readme.includes('EMET_LOAD_ID_CHECK'));
+    assert.ok(readme.includes('EMET_SUPERSEDE_CHECK'));
+    assert.ok(readme.includes('unapproved pending tag'));
+    assert.ok(readme.includes('emet_client_approve'));
+    const stale = readme.replace('page.next_offset', 'page.offset_removed');
+    assert.equal(stale.includes('page.next_offset'), false);
   });
 });
 

@@ -462,6 +462,20 @@ testGroup('error log', () => {
     assert.ok(!lines.join('\n').includes('Query is required'));
   });
 
+  test('a second failed write within a minute does not print again and does not retry', async () => {
+    _resetErrorLogForTests();
+    store.fail = true;
+    store.entries.length = 0;
+    const { lines } = await silence(async () => {
+      await recordError({ emet_code: 'EMET-INT-001', class_code: 'INTERNAL_ERROR', tool: 'recall' });
+      await recordError({ emet_code: 'EMET-INT-001', class_code: 'INTERNAL_ERROR', tool: 'recall' });
+      await flushErrorLog();
+    });
+    store.fail = false;
+    assert.deepStrictEqual(lines.filter((line) => line === 'error log write failed'), ['error log write failed']);
+    assert.strictEqual(store.entries.length, 0);
+  });
+
   test('rotation writes matching summary counts and the process-log line', async () => {
     store.entries.length = 0;
     store.summaries.length = 0;

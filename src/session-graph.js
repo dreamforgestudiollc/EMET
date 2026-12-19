@@ -447,7 +447,7 @@ export function recordStep(tool, args = {}, data = {}, now = new Date()) {
       opened: true,
       opened_at: now,
       ...(of ? { suffix_of: of } : {}),
-      ...(loadId && seen ? { reload_load_id: loadId } : {}),
+      ...(loadId ? { reload_load_id: loadId } : {}),
       ...(seen ? { continuity_seen: seen } : {})
     };
   }

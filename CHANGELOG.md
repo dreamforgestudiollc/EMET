@@ -7,7 +7,29 @@ change before 1.0.
 
 ## Unreleased
 
-Nothing is waiting above 0.4.0.
+Nothing is waiting above 0.5.0.
+
+## 0.5.0 - 2026-12-19
+
+Same-step supersede, an opt-in startup load id check, a redacted error summary, and a client withdraw of its own pending tag. The version is 0.5.0. Stored memory rows are not rewritten. No new required setting. The declared version is 0.5.0. This revision is not published from this change. Charter text names ISO 9001:2015 clause 7.5.3 and ISO 13485:2016 clause 4.2.5.
+
+### Added
+
+- `save_to_layer` accepts `supersedes` (one id, or a list). Those current rows are marked superseded in the same call. Each old row points at the new id, keeps its content, and stays stored. Nothing is deleted. A missing id, a row that is already superseded, or a bad id refuses the save and writes nothing (`EMET-MEM-012`, `EMET-MEM-013`, `EMET-MEM-036`). Episodic refuses `supersedes` (`EMET-MEM-010`). `EMET_SUPERSEDE_CHECK` defaults to warn. The check needs `metadata.subject` and `metadata.claim`. A save with no `metadata.subject` is not checked. `off`, `0`, `false`, and a blank value are quiet. Other values fall back to warn. The `parents_marked` receipt includes the first 80 characters of each marked parent row's content. Recall and `query_layer` return a superseded row with `current` false. The diagram is on `/statechart` and in `docs/supersede-status-statechart.md`.
+- `EMET_LOAD_ID_CHECK` is off unless it is `warn` or `enforce`. Warn reports a missing, unknown, or stale `load_id` and does not block. Enforce refuses that call before the write (`EMET-SESS-015`) and nothing is written. A compact `emet_floor` refreshes a complete `load_id` or issues a `floor-` receipt. That receipt is not a startup page load. `emet_session_open` still needs the `load_id` from `emet_initialize`. HANDOFF and STATE are not rewritten. Host paste-ins are in `host-integrations/`. The diagram is in `docs/load-id-check-statechart.md`.
+- `emet_error_report` stays one read-only tool. With no `view`, or `view` `report`, the owner report is unchanged. `view` `summary` returns a redacted summary to every registered client: `emet_code`, `count`, `tool`, `first_seen`, `last_seen`, and day buckets. `view` `own` returns that client's own entries. An unregistered caller receives `EMET-AUTH-047`. The diagram is in `docs/error-log-read-statechart.md`.
+- A connection may deny the unapproved pending tag it queued. That withdraws the pending row and keeps the denial. It does not approve the tag. A tag that is already approved or denied is refused (`EMET-TOOL-007`). A second deny of a tag this connection already withdrew is refused (`EMET-TOOL-007`). The diagram is in `docs/client-tag-approval-statechart.md`.
+- `read_doc_history` lists page in revision order. `page.next_offset` is the next revision index. `page.has_more` is false on the last page. `page.total_versions` is the number of retained rows. Rows that share a version stay on one page. A bad offset is `EMET-DOC-091`.
+
+### Fixed
+
+- An approved condense also passes the 24 hour peak floor. The same grant covers `EMET-DOC-025` and `EMET-DOC-026`. A missing or other-document approval is still `EMET-DOC-090`. A bot or a sub-key without that approval is still refused.
+- A stdio unhandled rejection stays in the process. One stderr line and one error-log row per minute, code `EMET-INT-002`. Opt-in `EMET_CRASH_LOG` writes the stack only after secret redaction. HTTP mode still exits 1 on an unhandled rejection.
+- `sk-` redaction uses one token check. A hyphenated word stays as written. A key of at least 16 characters after the prefix is masked.
+
+### Upgrade
+
+- No stored-data migration. No new required setting. The new optional settings are `EMET_LOAD_ID_CHECK` (default off) and `EMET_SUPERSEDE_CHECK` (default warn). ISO 9001:2015 clause 7.5.3 / ISO 13485:2016 clause 4.2.5 document-control wording now names the edition years in the charter.
 
 ## 0.4.0 - 2026-12-02
 

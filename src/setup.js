@@ -30,6 +30,7 @@ import { DISCIPLINE_SUMMARY } from './disciplines.js';
 import { FLOOR, FLOOR_REASSERTION, PRECEDENCE as FLOOR_PRECEDENCE } from './floor.js';
 import { seatGems } from './socket.js';
 import { LAYER_SUMMARY, assessLayerHealth } from './layers.js';
+import { supersededIdOf, supersedeCheckReport } from './supersede-save.js';
 import { CLOSE_PROTOCOL, handoffDoc, stateDoc } from './session.js';
 import { currentActor } from './persons.js';
 
@@ -48,7 +49,7 @@ import { payloadForLayerCharter } from './startup-payload.js';
 import { namedItemsFrom } from './named-items.js';
 import { paginate, cacheLoad, cachedLoad, loadIdOf, restartPage, notePageServed, wholeStartup, pageCompletion, noteReloadBaseline } from './startup-pages.js';
 import { continuityCurrencyEnabled, loadContinuityCurrency, continuityCurrencyUnreadable } from './continuity-currency.js';
-import { initializeReloadReport } from './reload-after-compaction.js';
+import { initializeReloadReport, stampStartupLoad } from './reload-after-compaction.js';
 import { tagHandoffMode, attachHandoffView, credentialForWrite } from './per-tag-handoff.js';
 
 const DOCS_COLLECTION = 'documents';
@@ -468,8 +469,10 @@ export function readyInstructions(hasCharacter, available) {
     'are already busy. When this session ends - the user says goodbye, asks to wrap up, ' +
     'mentions restarting or opening a new session, or you are running out of room - work ' +
     'through `session_close_protocol` and then call emet_session_close to confirm it ' +
-    'actually landed. After any compaction or summary, and before multi-step work, ' +
-    're-run emet_initialize for every page and work from HANDOFF and STATE. Do not ' +
+    'actually landed. After any compaction or summary, and before multi-step work ' +
+    'or a factual who, what, or whose answer, re-run emet_initialize for every page ' +
+    'and work from HANDOFF and STATE. Re-read the compact floor with emet_floor and ' +
+    'compact true. The compact floor is FLOOR_REASSERTION in src/floor.js. Do not ' +
     'continue from the chat summary. An acknowledgement of the turn just completed - thanks, great, ' +
     'perfect - is not a session end; if it is ambiguous, ask rather than close. Nothing you ' +
     'did this session survives unless it was written to the store, and the moment to do it ' +
@@ -913,7 +916,7 @@ export async function initialize(options = {}, hooks = {}) {
     const w = wholeStartup(full, index);
     notePage(w.startup_page.load_id, 'all');
     rememberReload(w.startup_page.load_id, full, true);
-    return w;
+    return stampStartupLoad(w);
   };
   const serve = (full) => {
     const { pages } = paginate(full, { recentLimit: options.recent_limit });
@@ -929,7 +932,7 @@ export async function initialize(options = {}, hooks = {}) {
     notePage(loadId, k, pages.length);
     const after = pageCompletion(loadId);
     rememberReload(loadId, full, !!(after && after.complete) && !(before && before.complete));
-    return pages[k - 1];
+    return stampStartupLoad(pages[k - 1]);
   };
   if (k > 1 && options.load_id) {
     const cached = cachedLoad(options.load_id);
@@ -952,7 +955,7 @@ export async function initialize(options = {}, hooks = {}) {
   // A store that is not ready has no pages: its whole reply carries the load_id.
   if (full.state !== 'ready') return whole(full, wantAll ? 'all' : 1);
   if (wantAll) return whole(full, 'all');
-  if (k > 1 && options.load_id && loadIdOf(full) !== String(options.load_id)) return restartPage(k, options.load_id);
+  if (k > 1 && options.load_id && loadIdOf(full) !== String(options.load_id)) return stampStartupLoad(restartPage(k, options.load_id));
   cacheLoad(full);
   return serve(full);
 }
@@ -1124,9 +1127,11 @@ async function buildStartup(options = {}) {
     }));
 
     const prefix = COLLECTION_PREFIX;
-    const recent = await conn.db.collection(`${prefix}episodic`)
-      .find({}, { projection: { content: 1, context: 1, timestamp: 1, importance: 1, content_origin: 1, assertion_origin: 1 } })
-      .sort({ timestamp: -1 }).limit(Number(options.recent_limit) || 5).toArray();
+    const recentLimit = Number(options.recent_limit) || 5;
+    const recent = (await conn.db.collection(`${prefix}episodic`)
+      .find({ superseded_by: null }, { projection: { content: 1, context: 1, timestamp: 1, importance: 1, content_origin: 1, assertion_origin: 1, superseded_by: 1, metadata: 1 } })
+      .sort({ timestamp: -1 }).limit(recentLimit).toArray())
+      .filter((row) => supersededIdOf(row) == null);
 
     const counts = {};
     const recentCounts = {};
@@ -1198,10 +1203,12 @@ async function buildStartup(options = {}) {
         await attachHandoffView(conn.db, handoffExtra, credentialForWrite(null).tag);
       } catch { /* a failed view read does not block startup */ }
     }
+    const supersedeFlag = supersedeCheckReport();
 
     return {
       state: 'ready',
       database: status.database,
+      ...(supersedeFlag ? { supersede_check: supersedeFlag } : {}),
       ...callerAttribution(),
       person_id: personId,
       ...((() => { const v = approvalsView(cachedApprovals(), rawActor() || { transport: 'stdio' }, null); return v ? { client_approvals: v } : {}; })()),

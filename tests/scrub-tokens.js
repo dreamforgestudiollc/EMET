@@ -55,14 +55,22 @@ export const ALLOWED_HEX = new Set(['ed25519', 'acdb5c8c', 'feb7628ae8a0', '15a3
 // A board item id cited from the owner's board (B- and three digits). B-001 to
 // B-009 are the generic format examples the templates use.
 export const BOARD_ID = /\bB-(?!00\d\b)\d{3}\b/;
+// An internal task id (MB- and one or more digits). Public text names the
+// behavior, not the private ticket.
+export const TASK_ID = /\bMB-\d+\b/;
 const COMMENT_LINE = /^\s*(?:\/\/|\/?\*)/;
-const TEST_TITLE_WITH_ID = /\b(?:testGroup|test|describe|it)\(\s*['"`][^'"`]*\bB-\d{3}\b/;
-/** Lines citing a board id. In tests/ a board id in fixture text is a row id and is
- *  fine; only a comment or a test title that cites one is a reference. */
+const TEST_TITLE_WITH_ID = /\b(?:testGroup|test|describe|it)\(\s*['"`][^'"`]*\b(?:B-\d{3}|MB-\d+)\b/;
+/** Lines citing a board id or an internal task id. In tests/ a board id in
+ *  fixture text is a row id and is fine; only a comment or a test title that
+ *  cites one is a reference. An MB- id is refused in every file. */
 export function boardIdLines(rel, text) {
   const inTests = rel.startsWith('tests/');
   const out = [];
   String(text).split('\n').forEach((line, i) => {
+    if (TASK_ID.test(line)) {
+      out.push(`${rel}:${i + 1}`);
+      return;
+    }
     if (!BOARD_ID.test(line)) return;
     if (!inTests || COMMENT_LINE.test(line) || TEST_TITLE_WITH_ID.test(line)) out.push(`${rel}:${i + 1}`);
   });

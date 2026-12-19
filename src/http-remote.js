@@ -28,6 +28,7 @@ import { fileURLToPath } from 'url';
 import express from 'express';
 import { createDrainMiddleware, createShutdown, readGraceMs } from './shutdown.js';
 import { mountReadiness } from './readiness.js';
+import { startOptional } from './optional-start.js';
 
 import { mcpAuthRouter, createOAuthMetadata, getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
@@ -654,6 +655,6 @@ if (process.env.EMET_HTTP_LISTEN !== '0') {
   });
   import('./subkeys.js').then((m) => m.startFlagOffSweep((msg) => console.error(`[emet] ${msg}`))).catch(() => console.error('[emet] sub-key flag-off sweep failed'));
   import('./subkeys.js').then((m) => m.startStrandedSweep((msg) => console.error(`[emet] ${msg}`), dbManager)).catch(() => console.error('[emet] sub-key sweep failed'));
-  import('./error-log.js').then((m) => m.startErrorLogRotation()).catch(() => {});
+  startOptional('error-log', () => import('./error-log.js').then((m) => m.startErrorLogRotation()));
   })();
 }

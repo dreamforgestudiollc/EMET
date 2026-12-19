@@ -22,12 +22,24 @@
  *      These are exact-string matches and cannot false-positive.
  *   2. Credentials embedded in URIs: scheme://user:password@host.
  *   3. Bearer tokens and JWTs.
- *   4. key/value pairs whose key names a secret (passphrase, password, secret,
+ *   4. A bare sk- API key. A generic token is at least 16 characters after
+ *      the prefix (src/sk-token.js). An underscore before sk- does not hide
+ *      it. A provider prefix needs that same boundary, so a hyphenated word
+ *      stays. No boundary for sk-or-v1- and sk-ant-api03- when a letter is
+ *      not glued to the prefix, and when a glued tail is unbroken or contains
+ *      a digit (a short glued key stays). A hyphenated tail with no digit
+ *      glued onto a word stays (disk-or-v1-release-notes,
+ *      risk-or-v1-rollout-plan, task-ant-api03-short-notes). The other
+ *      no-boundary shape is 20 or more contiguous letters, digits, or
+ *      underscores, with no hyphen in that run and at least one digit.
+ *      Twenty or more letters and no digit stay plain. A shorter generic
+ *      fragment stays visible.
+ *   5. key/value pairs whose key names a secret (passphrase, password, secret,
  *      token, api_key, client_secret, access_token, refresh_token, authorization)
  *      followed by : or = and a value. The key survives, the value does not.
  *
  * What it deliberately does NOT mask: hex digests (sha256 values are 64 hex
- * chars and are part of the integrity record), ids, and ordinary prose. Rule 4
+ * chars and are part of the integrity record), ids, and ordinary prose. The key/value rule
  * can mask a word in prose that follows "token:" - that is accepted. Masking a
  * word costs a word; missing a secret costs the secret. (An English prefix
  * hyphenated onto a key word - "re-authorization:" - is not treated as a key;
@@ -40,6 +52,8 @@
  * and left as it is, uncounted - otherwise every read-modify-write of a
  * document re-reports the masks it already held (observed 2026-09-07, meta ref 83).
  */
+
+import { skTokenPattern } from './sk-token.js';
 
 export const MASK = '*****';
 
@@ -121,6 +135,13 @@ const RULES = [
   // JWT
   { name: 'jwt', pre: (t) => t.includes('eyJ'),
     re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, sub: () => MASK },
+  // Bare sk- API keys. SK_REDACT_BODY in src/sk-token.js. A generic token is
+  // sixteen characters after the prefix. A provider prefix uses that same
+  // boundary. No boundary only for a key shape. An underscore before a
+  // generic token does not hide it. The key-value rule still masks a short
+  // value after a secret key name.
+  { name: 'sk-key', pre: (t) => t.toLowerCase().includes('sk-'),
+    re: skTokenPattern('gi'), sub: () => MASK },
   // R4 chooser link. The raw token is the capability. Mask it if a log line
   // ever contains the URL. The path stays so the line still says which page.
   { name: 'chooser-link', pre: (t) => t.includes('/owner/chooser?d='),

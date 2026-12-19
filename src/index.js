@@ -33,7 +33,6 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { EventEmitter } from 'events';
-import fs from 'fs';
 
 // Import validation module
 import {
@@ -80,6 +79,9 @@ import {
 // recorder instead of a stub. See that file for why.
 import { LogLevel, AuditOperation, StructuredLogger } from './logger.js';
 import { EMET_VERSION } from './version.js';
+import { startOptional } from './optional-start.js';
+import { installStdioUnhandledRejection } from './stdio-rejection.js';
+import { writeCrashLog } from './crash-log.js';
 
 // ============================================
 // INITIALIZATION
@@ -279,7 +281,7 @@ async function main() {
 
   import('./subkeys.js').then((m) => m.startFlagOffSweep((msg) => logger.error(msg))).catch((e) => logger.error('sub-key flag-off sweep failed', { error: e && e.message }));
   import('./subkeys.js').then((m) => m.startStrandedSweep((msg) => logger.error(msg), dbManager)).catch((e) => logger.error('sub-key sweep failed', { error: e && e.message }));
-  import('./error-log.js').then((m) => m.startErrorLogRotation()).catch(() => {});
+  startOptional('error-log', () => import('./error-log.js').then((m) => m.startErrorLogRotation()));
 
   const startupDurationMs = Date.now() - startTime;
 
@@ -314,27 +316,27 @@ async function main() {
 
 const CRASH_LOG_PATH = process.env.EMET_CRASH_LOG || null;
 
-function writeCrashLog(type, err) {
-  try {
-    if (!CRASH_LOG_PATH) return;   // opt-in: set EMET_CRASH_LOG to a writable path
-    const entry = `[${new Date().toISOString()}] ${type}: ${err?.stack || err?.message || String(err)}\n`;
-    fs.appendFileSync(CRASH_LOG_PATH, entry, 'utf8');
-  } catch (_) {}
+function recordCrash(type, err) {
+  writeCrashLog(type, err, CRASH_LOG_PATH);
 }
 
 process.on('uncaughtException', (err) => {
-  writeCrashLog('UNCAUGHT_EXCEPTION', err);
+  recordCrash('UNCAUGHT_EXCEPTION', err);
   process.exit(1);
 });
 
-process.on('unhandledRejection', (reason) => {
-  writeCrashLog('UNHANDLED_REJECTION', reason instanceof Error ? reason : new Error(String(reason)));
-  // Don't exit Ã¢â‚¬â€ log and continue; unhandled rejections are often recoverable
+// Stdio keeps running. The server lives inside the user's AI client, and
+// nothing restarts it. The stderr line is the message only. HTTP mode does
+// not install this handler, so an unhandled rejection there still exits 1.
+installStdioUnhandledRejection({
+  crashLog(reason) {
+    recordCrash('UNHANDLED_REJECTION', reason instanceof Error ? reason : new Error(String(reason)));
+  }
 });
 
 process.on('exit', (code) => {
   if (code !== 0) {
-    writeCrashLog('EXIT', new Error(`Process exiting with code ${code}`));
+    recordCrash('EXIT', new Error(`Process exiting with code ${code}`));
   }
 });
 
